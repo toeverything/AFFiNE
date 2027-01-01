@@ -449,6 +449,34 @@ impl DesktopEditorHost {
         Some((mounted.entity.clone(), mounted.view_state))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sync_pane_mode(
+        &mut self,
+        pane: PaneId,
+        active_pane: PaneId,
+        doc_id: &str,
+        pg_mode: PlaygroundMode,
+        app_theme: ThemeMode,
+        store: &DesktopDocStore,
+        window: &mut ui::Window,
+        cx: &mut Context<DesktopShellView>,
+    ) {
+        if let Some(mounted) = self.pane_editors.get_mut(&pane) {
+            let pg_theme = playground_theme_for(settings_sync::effective_doc_theme(
+                pg_mode, doc_id, app_theme, store,
+            ));
+            mounted.last_synced_mode.set(pg_mode);
+            mounted.host_input.theme = pg_theme;
+            let entity = mounted.entity.clone();
+            let active_window = (pane == active_pane).then_some(window);
+            entity.update(cx, |view, cx| {
+                view.set_theme(pg_theme, cx);
+                view.set_host_mode(pg_mode, active_window, cx);
+                mounted.view_state.refresh(view);
+            });
+        }
+    }
+
     pub(super) fn flush_before_mount(
         &mut self,
         pane: Option<PaneId>,

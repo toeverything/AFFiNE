@@ -67,6 +67,19 @@ impl DesktopShellView {
         )
     }
 
+    /// Whether the active cloud workspace is blocked by account or workspace access state
+    /// (`Sealed`, `SignedOut`, or `VaultLocked`). Ordinary read-only SQLite files, signed-in
+    /// cloud viewers, and locked panes return `false`.
+    pub(crate) fn is_active_workspace_cloud_access_blocked(&self) -> bool {
+        let Some(binding) = self
+            .cloud
+            .active_cloud_binding(&self.state.store.active_workspace().id)
+        else {
+            return false;
+        };
+        self.is_cloud_access_blocked(&binding.scope, &binding.remote_id)
+    }
+
     /// Whether the active cloud workspace is read-only by server role or account access.
     pub fn is_cloud_workspace_readonly(&self) -> bool {
         let Some(binding) = self

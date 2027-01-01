@@ -298,6 +298,73 @@ impl PlaygroundView {
         self.edgeless.last_frame_relayouts
     }
 
+    /// Host-driven view-mode switch for embedded shells.
+    ///
+    /// Pass `active_window = Some(window)` only when the pane is active so inactive split panes
+    /// never steal window focus. Resets `edgeless.camera_initialized` and `pill_motion`, and when
+    /// switching to `Edgeless`, eagerly initializes the camera from the current snapshot and
+    /// cached canvas rect so same-turn `edgeless_viewport_bounds()` matches the next frame.
+    pub fn set_host_mode(
+        &mut self,
+        mode: crate::PlaygroundMode,
+        active_window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode == mode {
+            return;
+        }
+        self.apply_mode_switch_cleanup(mode, active_window, cx);
+        self.edgeless.camera_initialized = false;
+        self.edgeless_camera_transition = None;
+        self.pill_motion = None;
+        if mode == crate::PlaygroundMode::Edgeless {
+            let (_, vp_size) = self.canvas_rect_cached();
+            if let Some(snapshot) = self.snapshot.as_deref()
+                && self.is_edgeless_viewport_measured(vp_size)
+            {
+                self.edgeless.ensure_camera_initialized(snapshot, vp_size);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether any active gesture, drag, inline editor, or focused Page Find field should block
+    /// an external view-mode switch before mode-switch cleanup can commit CRDT state or steal focus.
+    pub fn has_active_mode_switch_blocker(&self, window: &Window, cx: &ui::App) -> bool {
+        self.edgeless.authoring.gesture.is_some()
+            || self.edgeless.drag_pan_anchor.is_some()
+            || self.edgeless_presentation.frame_drag.is_some()
+            || self.editor.dragging
+            || self.edgeless.authoring.editing_spatial_block().is_some()
+            || self.edgeless.authoring.label_editor().is_some()
+            || self.table_cell.is_some()
+            || self.database_input.is_some()
+            || self.caption_editor.is_some()
+            || self.page_find.as_ref().is_some_and(|find| {
+                find.input.read(cx).focus.is_focused(window)
+                    || find
+                        .replacement
+                        .as_ref()
+                        .is_some_and(|input| input.read(cx).focus.is_focused(window))
+            })
+            || self.image_resize_drag.is_some()
+            || self.database_drag.is_some()
+            || self.flow.database_state.states().any(|(_, st)| {
+                let auth = &st.authoring;
+                auth.column_resize.is_some()
+                    || auth.calendar_drag.is_some()
+                    || auth.calendar_resize_end.is_some()
+                    || auth.kanban_drag.is_some()
+            })
+            || self.scrollbar_drag.is_some()
+            || self.native_selection_drag_active
+            || !self.mindmap_drags.is_empty()
+            || self.overlays.dragged_block().is_some()
+            || self.overlays.marquee_active()
+            || self.overlays.is_hscroll_dragging()
+            || self.overlays.table_hover.add_drag.is_some()
+    }
+
     pub fn edgeless_scroll_zoom(&self) -> bool {
         self.edgeless_scroll_zoom
     }
@@ -496,5 +563,86 @@ mod tests {
             })
         })
         .expect("run cancellation assertions");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn mode_switch_blocker_covers_image_resize_and_database_drags() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        hw.request_frame();
+
+        app.update(|cx| {
+            win.update(cx, |v, window, cx| {
+                assert!(!v.has_active_mode_switch_blocker(window, cx));
+
+                // 1. Page image resize drag blocks mode switch.
+                v.image_resize_drag = Some(crate::ImageResizeDrag {
+                    block_id: "img-1".into(),
+                    side: crate::overlays::ImageResizeSide::Right,
+                    start_x: 100.0,
+                    start_w: 200.0,
+                    start_h: 120.0,
+                    max_w: 600.0,
+                    aspect: 120.0 / 200.0,
+                    align: blocksuite_playground_doc::read::TextAlign::Left,
+                    preview_w: 220.0,
+                    preview_h: 132.0,
+                    moved: true,
+                    via_touch: false,
+                });
+                assert!(v.has_active_mode_switch_blocker(window, cx));
+                v.image_resize_drag = None;
+                assert!(!v.has_active_mode_switch_blocker(window, cx));
+
+                // 2. Database column resize authoring state blocks mode switch.
+                v.flow.database_state.authoring_mut("db-1").column_resize =
+                    Some(blocksuite_editor::database::ColumnResizePreview {
+                        column_id: "col-1".into(),
+                        preview_width_px: 180,
+                    });
+                assert!(v.has_active_mode_switch_blocker(window, cx));
+                v.flow.database_state.authoring_mut("db-1").column_resize = None;
+                assert!(!v.has_active_mode_switch_blocker(window, cx));
+
+                // 3. Middle-button pan drag, Page text drag, and presentation frame drag block.
+                v.edgeless.drag_pan_anchor = Some(point(px(200.0), px(200.0)));
+                assert!(v.has_active_mode_switch_blocker(window, cx));
+                v.edgeless.drag_pan_anchor = None;
+                assert!(!v.has_active_mode_switch_blocker(window, cx));
+
+                v.editor.dragging = true;
+                assert!(v.has_active_mode_switch_blocker(window, cx));
+                v.editor.dragging = false;
+                assert!(!v.has_active_mode_switch_blocker(window, cx));
+
+                v.start_presentation_frame_drag("frame-1", 10.0, 10.0);
+                assert!(v.has_active_mode_switch_blocker(window, cx));
+                v.edgeless_presentation.frame_drag = None;
+                assert!(!v.has_active_mode_switch_blocker(window, cx));
+
+                // 4. Real mode switch clears active camera transition so returning to Edgeless
+                // does not let a stale zoom animation overwrite the freshly fitted camera.
+                v.animate_edgeless_camera(
+                    size(px(800.0), px(600.0)),
+                    |cam| cam.zoom_at(2.5, point(px(400.0), px(300.0)), point(px(0.0), px(0.0))),
+                    cx,
+                );
+                assert!(v.edgeless_camera_transition.is_some());
+                v.set_host_mode(crate::PlaygroundMode::Page, Some(window), cx);
+                assert!(v.edgeless_camera_transition.is_none());
+                v.set_host_mode(crate::PlaygroundMode::Edgeless, Some(window), cx);
+                let bounds_same_turn = v.edgeless_viewport_bounds();
+                assert!(bounds_same_turn.is_some());
+                assert!(v.edgeless_camera_transition.is_none());
+            })
+        })
+        .expect("run mode switch blocker assertions");
+        hw.request_frame();
+        app.update(|cx| {
+            win.read_with(cx, |v, _| {
+                assert!(v.edgeless_camera_transition.is_none());
+            })
+        })
+        .expect("verify transition stays cleared next frame");
     }
 }

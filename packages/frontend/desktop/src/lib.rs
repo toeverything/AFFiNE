@@ -52,7 +52,7 @@ pub use admin_modal::{ADMIN_PAGE_ID_PREFIX, AdminPage, AdminScope};
 pub use contributions::ShellServerFeatures;
 pub use contributions::{
     BeforeDismissCallback, CONTRIBUTED_ID_PREFIX, CollectionDirectoryEntry, ConfirmDialogSpec,
-    CornerState, CornerWidget, DocDirectoryEntry, DocScope, DocSyncStatus, EditRejected,
+    CornerState, CornerWidget, DocDirectoryEntry, DocMode, DocScope, DocSyncStatus, EditRejected,
     EditorAction, EditorActionEvent, EditorError, EditorHandle, EditorSelection, HostAction,
     HostActionSurface, PageEdit, PanelHandle, SaveFileOutcome, SettingsFocusStop,
     SettingsNavigationTarget, SettingsScope, SettingsSection, SettingsSectionAnchor,

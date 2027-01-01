@@ -36,6 +36,7 @@ use std::rc::Rc;
 
 use affine_client::remote::OpaqueEventHub;
 use affine_store::AccountScope;
+pub use affine_store::directory::DocMode;
 #[cfg(test)]
 use ui::AppContext as _;
 use ui::{AnyView, App, Entity};

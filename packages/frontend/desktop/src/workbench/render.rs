@@ -27,6 +27,10 @@ impl Render for DesktopShellView {
         #[cfg(test)]
         shell_splice_tests::record_render();
         self.settings_tab_inputs = None;
+        self.contributions
+            .confirm
+            .owner_window
+            .get_or_insert_with(|| window.window_handle().window_id());
         let _rendering = self.rendering_contributions();
         let capturing_editor = self.editor_host.edgeless_capture_stage();
         if capturing_editor.is_none() {

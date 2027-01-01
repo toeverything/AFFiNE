@@ -99,6 +99,7 @@ impl ShellConfirmModal {
 pub(crate) struct ConfirmModalState {
     pub(crate) active: Option<ContributedConfirm>,
     pub(crate) seq: u64,
+    pub(crate) owner_window: Option<ui::WindowId>,
     pub(crate) window_closed: bool,
 }
 
@@ -118,6 +119,11 @@ fn defer_confirm_result(confirm: ContributedConfirm, outcome: bool, cx: &mut App
 }
 
 impl DesktopShellView {
+    pub(crate) fn owns_window(&self, window: &ui::Window) -> bool {
+        !self.contributions.confirm.window_closed
+            && self.contributions.confirm.owner_window == Some(window.window_handle().window_id())
+    }
+
     pub(crate) fn observe_contributed_confirm_lifecycle(cx: &mut Context<Self>) {
         let owner_window = cx.current_window_id();
         let weak_shell = cx.weak_entity();

@@ -33,7 +33,7 @@ fn sample_action(id: &'static str) -> HostAction {
     }
 }
 
-fn bind_cloud_for_test(
+pub(super) fn bind_cloud_for_test(
     shell: &mut DesktopShellView,
     origin: &str,
     user_id: &str,

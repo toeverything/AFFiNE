@@ -9,6 +9,7 @@ mod focus;
 mod frame_sync;
 mod handle;
 mod rasterize;
+mod set_doc_mode;
 mod surfaces;
 mod typing;
 mod visibility_and_sidebar;
