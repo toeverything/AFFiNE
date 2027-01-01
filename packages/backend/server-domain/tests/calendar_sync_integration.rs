@@ -8,7 +8,9 @@ use chrono::{Duration, Utc};
 use server_db::{DbConfig, ServerDb};
 use server_domain::calendar::caldav::{CalendarCaldavAuthType, CalendarCaldavConfig, CalendarCaldavProviderPreset};
 use server_domain::calendar::crypto::{decrypt_token, encrypt_token};
-use server_domain::calendar::sync::{SyncSubscriptionOptions, poll_due_calendar_subscriptions, sync_subscription};
+use server_domain::calendar::sync::{
+  SyncSubscriptionOptions, claim_due_for_sync, poll_due_calendar_subscriptions, sync_subscription,
+};
 use server_domain::calendar::{
   CalendarError, CalendarProviderName, CalendarService, LinkCaldavInput, TokenPatch, UpsertCalendarAccountParams,
   WorkspaceCalendarItemPatch,
@@ -1036,7 +1038,7 @@ fn calendar_window_reconciles_only_complete_caldav_snapshots() {
     let sub = Uuid::new_v4().to_string();
     sqlx::query(
       "INSERT INTO calendar_subscriptions (id, account_id, provider, external_calendar_id, timezone, enabled, next_sync_at, created_at, updated_at)
-       VALUES ($1, $2, 'caldav', $3, 'UTC', true, now(), now(), now())",
+       VALUES ($1, $2, 'caldav', $3, 'UTC', true, clock_timestamp() - interval '1 minute', now(), now())",
     )
     .bind(&sub)
     .bind(&account.id)
@@ -1124,13 +1126,24 @@ fn calendar_window_reconciles_only_complete_caldav_snapshots() {
       (207, "<D:multistatus xmlns:D='DAV:'/>".to_owned(), None, 0, &["ended", "future", "history"]),
     ] {
       *reports.lock().unwrap() = (status, body);
-      sqlx::query("UPDATE calendar_subscriptions SET next_sync_at = now(), sync_token = $2 WHERE id = $1")
+      sqlx::query("UPDATE calendar_subscriptions SET next_sync_at = clock_timestamp() - interval '1 minute', sync_token = $2 WHERE id = $1")
         .bind(&sub)
         .bind(token)
         .execute(db.pool())
         .await
         .unwrap();
-      sync_subscription(&svc, &sub, SyncSubscriptionOptions::default()).await.unwrap();
+      let claims = claim_due_for_sync(&svc, 1, Some(&sub)).await.unwrap();
+      assert_eq!(claims.len(), 1, "HTTP {status} with sync token {token:?}");
+      sync_subscription(
+        &svc,
+        &sub,
+        SyncSubscriptionOptions {
+          claimed_until: Some(claims[0].claimed_until),
+          ..SyncSubscriptionOptions::default()
+        },
+      )
+      .await
+      .unwrap();
       let titles: Vec<String> = sqlx::query_scalar(
         "SELECT title FROM calendar_events WHERE subscription_id = $1 ORDER BY title",
       )
