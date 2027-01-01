@@ -7,7 +7,7 @@ use crate::scheduler::Instant;
 use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
-    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
+    Action, AnyDrag, AnyElement, AnyEntity, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorStyle, Decorations, DevicePixels, DispatchActionListener,
     DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter,
@@ -1556,6 +1556,8 @@ pub(crate) struct ElementStateBox {
     #[cfg(debug_assertions)]
     pub(crate) type_name: &'static str,
 }
+
+struct KeyedStateSlot<S>(PhantomData<fn() -> S>);
 
 fn default_bounds(
     active_window_bounds: Option<WindowBounds>,
@@ -4343,18 +4345,23 @@ impl Window {
         cx: &mut App,
         init: impl FnOnce(&mut Self, &mut Context<S>) -> S,
     ) -> Entity<S> {
-        let current_view = self.current_view();
-        self.with_global_id(key.into(), |global_id, window| {
-            window.with_element_state(global_id, |state: Option<Entity<S>>, window| {
-                if let Some(state) = state {
-                    (state.clone(), state)
-                } else {
-                    let new_state = cx.new(|cx| init(window, cx));
-                    Self::observe_keyed_state(&new_state, current_view, cx);
-                    (new_state.clone(), new_state)
-                }
-            })
-        })
+        let mut init = Some(init);
+        let any_entity = self.use_keyed_state_erased(
+            key.into(),
+            TypeId::of::<KeyedStateSlot<S>>(),
+            cx,
+            &mut |window, cx| {
+                let Some(init) = init.take() else {
+                    Self::reentrant_element_state();
+                };
+                cx.new(|cx| init(window, cx)).into_any()
+            },
+        );
+        debug_assert_eq!(any_entity.entity_type(), TypeId::of::<S>());
+        Entity {
+            any_entity,
+            entity_type: PhantomData,
+        }
     }
 
     /// Use a piece of state that exists as long this element is being rendered in consecutive frames, without needing to specify a key
@@ -4379,7 +4386,6 @@ impl Window {
     /// frames. If an element with this ID existed in the rendered frame, its state will be passed
     /// to the given closure. The state returned by the closure will be stored so it can be referenced
     /// when drawing the next frame. This method should only be called as part of element drawing.
-    #[inline(always)]
     pub fn with_element_state<S, R>(
         &mut self,
         global_id: &GlobalElementId,
@@ -4388,9 +4394,21 @@ impl Window {
     where
         S: 'static,
     {
+        self.with_element_state_for_type(global_id, TypeId::of::<S>(), f)
+    }
+
+    fn with_element_state_for_type<S, R>(
+        &mut self,
+        global_id: &GlobalElementId,
+        state_type: TypeId,
+        f: impl FnOnce(Option<S>, &mut Self) -> (R, S),
+    ) -> R
+    where
+        S: 'static,
+    {
         self.invalidator.debug_assert_paint_or_prepaint();
 
-        let (key, state) = self.take_element_state(global_id, TypeId::of::<S>());
+        let (key, state) = self.take_element_state(global_id, state_type);
 
         if let Some(any) = state {
             let ElementStateBox {
@@ -4399,31 +4417,19 @@ impl Window {
                 type_name,
             } = any;
             // Using the extra inner option to avoid needing to reallocate a new box.
-            let mut state_box = inner
-                .downcast::<Option<S>>()
-                .map_err(|_| {
+            let mut state_box = match inner.downcast::<Option<S>>() {
+                Ok(state_box) => state_box,
+                Err(_) => Self::invalid_element_state_type(
+                    std::any::type_name::<S>(),
                     #[cfg(debug_assertions)]
-                    {
-                        anyhow::anyhow!(
-                            "invalid element state type for id, requested {:?}, actual: {:?}",
-                            std::any::type_name::<S>(),
-                            type_name
-                        )
-                    }
+                    type_name,
+                ),
+            };
 
-                    #[cfg(not(debug_assertions))]
-                    {
-                        anyhow::anyhow!(
-                            "invalid element state type for id, requested {:?}",
-                            std::any::type_name::<S>(),
-                        )
-                    }
-                })
-                .unwrap();
-
-            let state = state_box.take().expect(
-                "reentrant call to with_element_state for the same state type and element id",
-            );
+            let state = match state_box.take() {
+                Some(state) => state,
+                None => Self::reentrant_element_state(),
+            };
             let (result, state) = f(Some(state), self);
             state_box.replace(state);
             self.insert_element_state(
@@ -6944,11 +6950,71 @@ impl Window {
         self.next_frame.element_states.insert(key, state)
     }
 
+    #[cold]
     #[inline(never)]
-    fn observe_keyed_state<S: 'static>(state: &Entity<S>, current_view: EntityId, cx: &mut App) {
-        cx.observe(state, move |_, cx| {
-            cx.notify(current_view);
+    fn invalid_element_state_type(
+        requested: &'static str,
+        #[cfg(debug_assertions)] actual: &'static str,
+    ) -> ! {
+        #[cfg(debug_assertions)]
+        std::panic::panic_any(format!(
+            "invalid element state type for id, requested {requested:?}, actual: {actual:?}"
+        ));
+        #[cfg(not(debug_assertions))]
+        std::panic::panic_any(format!(
+            "invalid element state type for id, requested {requested:?}"
+        ));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn reentrant_element_state() -> ! {
+        std::panic::panic_any(
+            "reentrant call to with_element_state for the same state type and element id",
+        );
+    }
+
+    #[inline(never)]
+    fn use_keyed_state_erased(
+        &mut self,
+        key: ElementId,
+        state_type: TypeId,
+        cx: &mut App,
+        init: &mut dyn FnMut(&mut Self, &mut App) -> AnyEntity,
+    ) -> AnyEntity {
+        let current_view = self.current_view();
+        self.with_global_id(key, |global_id, window| {
+            window.with_element_state_for_type::<AnyEntity, _>(
+                global_id,
+                state_type,
+                |state, window| {
+                    if let Some(state) = state {
+                        (state.clone(), state)
+                    } else {
+                        let new_state = init(window, cx);
+                        Self::observe_keyed_state_erased(&new_state, current_view, cx);
+                        (new_state.clone(), new_state)
+                    }
+                },
+            )
         })
+    }
+
+    #[inline(never)]
+    fn observe_keyed_state_erased(state: &AnyEntity, current_view: EntityId, cx: &mut App) {
+        let entity_id = state.entity_id();
+        let handle = state.downgrade();
+        cx.new_observer(
+            entity_id,
+            Box::new(move |cx| {
+                if let Some(_entity) = handle.upgrade() {
+                    cx.notify(current_view);
+                    true
+                } else {
+                    false
+                }
+            }),
+        )
         .detach();
     }
 }
@@ -7677,5 +7743,313 @@ mod activation_observer_tests {
             drop(nested_sub);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod keyed_element_state_tests {
+    use std::any::TypeId;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use crate::{
+        AppContext, Application, Context, ElementId, Entity, EntityId, HeadlessPlatform,
+        IntoElement, Render, Window, WindowOptions, div,
+    };
+
+    use super::ElementStateBox;
+
+    struct StateA(u32);
+    struct StateB(&'static str);
+
+    struct DualStateView {
+        init_a: Rc<Cell<usize>>,
+        init_b: Rc<Cell<usize>>,
+        seen: Rc<RefCell<Vec<(EntityId, u32, EntityId, &'static str)>>>,
+    }
+
+    impl Render for DualStateView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let a = window.use_keyed_state("shared-key", cx, |_, _| {
+                self.init_a.set(self.init_a.get() + 1);
+                StateA(42)
+            });
+            let b = window.use_keyed_state("shared-key", cx, |_, _| {
+                self.init_b.set(self.init_b.get() + 1);
+                StateB("ok")
+            });
+            self.seen
+                .borrow_mut()
+                .push((a.entity_id(), a.read(cx).0, b.entity_id(), b.read(cx).0));
+            div()
+        }
+    }
+
+    #[test]
+    fn use_keyed_state_isolates_same_key_across_distinct_types() -> anyhow::Result<()> {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let init_a = Rc::new(Cell::new(0));
+        let init_b = Rc::new(Cell::new(0));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+
+        app.update(|cx| -> anyhow::Result<()> {
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| DualStateView {
+                    init_a: init_a.clone(),
+                    init_b: init_b.clone(),
+                    seen: seen.clone(),
+                })
+            })?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            Ok(())
+        })?;
+
+        assert_eq!(init_a.get(), 1);
+        assert_eq!(init_b.get(), 1);
+        let records = seen.borrow();
+        assert_eq!(records.len(), 2);
+        assert_ne!(records[0].0, records[0].2);
+        assert_eq!(records[0], records[1]);
+        assert_eq!(records[0].1, 42);
+        assert_eq!(records[0].3, "ok");
+        Ok(())
+    }
+
+    struct MixedApiView {
+        seen_fwd: Rc<RefCell<Vec<(EntityId, u32, EntityId, u32)>>>,
+        seen_rev: Rc<RefCell<Vec<(EntityId, u32, EntityId, u32)>>>,
+    }
+
+    impl Render for MixedApiView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let keyed_fwd = window.use_keyed_state("mixed-fwd", cx, |_, _| StateA(10));
+            let elem_fwd = window.with_global_id(ElementId::Name("mixed-fwd".into()), |gid, w| {
+                w.with_element_state::<Entity<StateA>, _>(gid, |state, _| {
+                    let entity = state.unwrap_or_else(|| cx.new(|_| StateA(20)));
+                    (entity.clone(), entity)
+                })
+            });
+            self.seen_fwd.borrow_mut().push((
+                keyed_fwd.entity_id(),
+                keyed_fwd.read(cx).0,
+                elem_fwd.entity_id(),
+                elem_fwd.read(cx).0,
+            ));
+
+            let elem_rev = window.with_global_id(ElementId::Name("mixed-rev".into()), |gid, w| {
+                w.with_element_state::<Entity<StateA>, _>(gid, |state, _| {
+                    let entity = state.unwrap_or_else(|| cx.new(|_| StateA(30)));
+                    (entity.clone(), entity)
+                })
+            });
+            let keyed_rev = window.use_keyed_state("mixed-rev", cx, |_, _| StateA(40));
+            self.seen_rev.borrow_mut().push((
+                elem_rev.entity_id(),
+                elem_rev.read(cx).0,
+                keyed_rev.entity_id(),
+                keyed_rev.read(cx).0,
+            ));
+            div()
+        }
+    }
+
+    #[test]
+    fn use_keyed_state_isolates_from_with_element_state_entity_slot() -> anyhow::Result<()> {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let seen_fwd = Rc::new(RefCell::new(Vec::new()));
+        let seen_rev = Rc::new(RefCell::new(Vec::new()));
+
+        app.update(|cx| -> anyhow::Result<()> {
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| MixedApiView {
+                    seen_fwd: seen_fwd.clone(),
+                    seen_rev: seen_rev.clone(),
+                })
+            })?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            Ok(())
+        })?;
+
+        let fwd = seen_fwd.borrow();
+        assert_eq!(fwd.len(), 2);
+        assert_ne!(fwd[0].0, fwd[0].2);
+        assert_eq!(fwd[0], fwd[1]);
+        assert_eq!((fwd[0].1, fwd[0].3), (10, 20));
+
+        let rev = seen_rev.borrow();
+        assert_eq!(rev.len(), 2);
+        assert_ne!(rev[0].0, rev[0].2);
+        assert_eq!(rev[0], rev[1]);
+        assert_eq!((rev[0].1, rev[0].3), (30, 40));
+        Ok(())
+    }
+
+    struct ObservedStateView {
+        enabled: Rc<Cell<bool>>,
+        renders: Rc<Cell<usize>>,
+        state_slot: Rc<RefCell<Option<Entity<StateA>>>>,
+    }
+
+    impl Render for ObservedStateView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            if self.enabled.get() {
+                let state = window.use_keyed_state("obs-key", cx, |_, _| StateA(1));
+                *self.state_slot.borrow_mut() = Some(state);
+            }
+            div()
+        }
+    }
+
+    #[test]
+    fn use_keyed_state_notifies_owning_view_on_state_update() -> anyhow::Result<()> {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let enabled = Rc::new(Cell::new(true));
+        let renders = Rc::new(Cell::new(0));
+        let owner_notifies = Rc::new(Cell::new(0));
+        let state_slot: Rc<RefCell<Option<Entity<StateA>>>> = Rc::new(RefCell::new(None));
+        let owner_slot: Rc<RefCell<Option<Entity<ObservedStateView>>>> =
+            Rc::new(RefCell::new(None));
+
+        app.update(|cx| -> anyhow::Result<()> {
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| {
+                let owner = cx.new(|_| ObservedStateView {
+                    enabled: enabled.clone(),
+                    renders: renders.clone(),
+                    state_slot: state_slot.clone(),
+                });
+                *owner_slot.borrow_mut() = Some(owner.clone());
+                owner
+            })?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })?;
+            assert_eq!(renders.get(), 1);
+
+            let Some(owner) = owner_slot.borrow().clone() else {
+                anyhow::bail!("owner view not initialized");
+            };
+            let notifies = owner_notifies.clone();
+            let _sub = cx.observe(&owner, move |_, _| {
+                notifies.set(notifies.get() + 1);
+            });
+
+            let Some(state) = state_slot.borrow().clone() else {
+                anyhow::bail!("state not initialized");
+            };
+            state.update(cx, |s, _| {
+                s.0 = 50;
+            });
+            assert_eq!(owner_notifies.get(), 0);
+
+            state.update(cx, |s, cx| {
+                s.0 = 99;
+                cx.notify();
+            });
+            assert_eq!(owner_notifies.get(), 1);
+
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })?;
+            assert_eq!(renders.get(), 2);
+            assert_eq!(state.read(cx).0, 99);
+
+            let weak = state.downgrade();
+            drop(state);
+            state_slot.borrow_mut().take();
+            enabled.set(false);
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            assert!(weak.upgrade().is_none());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    struct ReentrantStateView;
+
+    impl Render for ReentrantStateView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            window.with_global_id(ElementId::Name("reent".into()), |gid, window| {
+                window.next_frame.element_states.insert(
+                    (gid.clone(), TypeId::of::<u32>()),
+                    ElementStateBox {
+                        inner: Box::new(None::<u32>),
+                        #[cfg(debug_assertions)]
+                        type_name: std::any::type_name::<u32>(),
+                    },
+                );
+                window.with_element_state::<u32, _>(gid, |_, _| ((), 1));
+            });
+            div()
+        }
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "reentrant call to with_element_state for the same state type and element id"
+    )]
+    fn with_element_state_panics_on_empty_slot() {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let _ = app.update(|cx| -> anyhow::Result<()> {
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| ReentrantStateView)
+            })?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })?;
+            Ok(())
+        });
+    }
+
+    struct MismatchStateView;
+
+    impl Render for MismatchStateView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            window.with_global_id(ElementId::Name("mismatch".into()), |gid, window| {
+                window.next_frame.element_states.insert(
+                    (gid.clone(), TypeId::of::<String>()),
+                    ElementStateBox {
+                        inner: Box::new(Some(1u32)),
+                        #[cfg(debug_assertions)]
+                        type_name: std::any::type_name::<u32>(),
+                    },
+                );
+                window.with_element_state::<String, _>(gid, |_, _| ((), String::new()));
+            });
+            div()
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid element state type for id, requested")]
+    fn with_element_state_panics_on_type_mismatch() {
+        let platform = HeadlessPlatform::new(32, 24, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let _ = app.update(|cx| -> anyhow::Result<()> {
+            let handle = cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| MismatchStateView)
+            })?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })?;
+            Ok(())
+        });
     }
 }
