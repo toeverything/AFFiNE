@@ -639,8 +639,8 @@ END:VCALENDAR</C:calendar-data>
     assert_eq!(alarm_evts[0].description.as_deref(), Some("Real Desc"));
     let amps = "&".repeat(50_000);
     assert_eq!(server_domain::calendar::ical::decode_xml_entities(&amps).len(), 50_000);
-    let deep = format!("{}<d:sync-token>t</d:sync-token>{}", "<a>".repeat(80), "</a>".repeat(80));
-    assert!(server_domain::calendar::ical::parse_multistatus(&deep).sync_token.is_none());
+    let deep = format!("<multistatus>{}<sync-token>t</sync-token>{}</multistatus>", "<a>".repeat(80), "</a>".repeat(80));
+    assert!(server_domain::calendar::ical::parse_multistatus(&deep).is_err());
     // JS ISO parser layer (parse_js_iso_millis + format_epoch_millis_iso) vs Chrono/PG persistence bounds.
     for (input, expected) in [
       ("2026-07-01T24:00:00.000Z", "2026-07-02T00:00:00.000Z"),

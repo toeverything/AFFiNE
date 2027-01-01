@@ -92,14 +92,28 @@ where
       };
       let handler = Arc::clone(&handler);
       tokio::spawn(async move {
-        let mut buf = vec![0u8; 16384];
-        let Ok(n) = socket.read(&mut buf).await else {
-          return;
-        };
-        if n == 0 {
-          return;
+        let mut buf = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+          let Ok(n) = socket.read(&mut chunk).await else {
+            return;
+          };
+          if n == 0 {
+            return;
+          }
+          buf.extend_from_slice(&chunk[..n]);
+          if let Some(end) = buf.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+            let content_len = String::from_utf8_lossy(&buf[..end])
+              .lines()
+              .filter_map(|line| line.split_once(':'))
+              .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+              .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+            if buf.len() >= end + 4 + content_len {
+              break;
+            }
+          }
         }
-        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let req = String::from_utf8_lossy(&buf).into_owned();
         let resp = handler(req);
         let _ = socket.write_all(&resp).await;
         let _ = socket.shutdown().await;
@@ -725,7 +739,7 @@ END:VCALENDAR</C:calendar-data>
 }
 
 #[test]
-fn stored_google_calendars_stay_readable_but_unclaimed_without_a_provider_while_caldav_syncs() {
+fn google_calendar_is_unclaimed_without_a_provider_and_keeps_events_on_full_sync() {
   let cluster = PgCluster::from_env_or_docker().expect("pg cluster");
   let lease = lease_test_db(&cluster);
   let db_url = lease.url().to_owned();
@@ -853,6 +867,21 @@ fn stored_google_calendars_stay_readable_but_unclaimed_without_a_provider_while_
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].title.as_deref(), Some("Kept Google Event"));
 
+    let google = svc.clone().with_extension(Arc::new(EmptyGoogleCalendar));
+    sync_subscription(&google, &subscriptions[0], SyncSubscriptionOptions::default())
+      .await
+      .expect("sync Google calendar");
+    let (token, titles): (Option<String>, Vec<String>) = sqlx::query_as(
+      "SELECT sync_token, ARRAY(SELECT title FROM calendar_events WHERE subscription_id = $1)
+       FROM calendar_subscriptions WHERE id = $1",
+    )
+    .bind(&subscriptions[0])
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(token.as_deref(), Some("google-next"));
+    assert_eq!(titles, ["Kept Google Event"]);
+
     assert!(svc.unlink_account(&user_id, &accounts[0]).await.expect("unlink Google account"));
     let remaining: Vec<String> = sqlx::query_scalar("SELECT account_id FROM calendar_subscriptions")
       .fetch_all(db.pool())
@@ -861,6 +890,267 @@ fn stored_google_calendars_stay_readable_but_unclaimed_without_a_provider_while_
     assert_eq!(remaining, [accounts[1].clone()]);
 
     caldav_srv.abort();
+    db.pool().close().await;
+  });
+}
+
+struct EmptyGoogleCalendar;
+
+#[async_trait::async_trait]
+impl server_spi::CalendarProviderSpi for EmptyGoogleCalendar {
+  async fn link_policy(&self) -> Result<server_spi::calendar::CalendarLinkPolicy, CalendarError> {
+    unreachable!()
+  }
+
+  async fn begin_link(&self, _: &str, _: Option<String>, _: &str) -> Result<String, CalendarError> {
+    unreachable!()
+  }
+
+  async fn refresh_tokens(&self, _: &str) -> Result<server_spi::calendar::CalendarProviderTokens, CalendarError> {
+    unreachable!()
+  }
+
+  async fn list_calendars(
+    &self,
+    _: &str,
+  ) -> Result<Vec<server_spi::calendar::CalendarProviderCalendar>, CalendarError> {
+    unreachable!()
+  }
+
+  async fn list_events(
+    &self,
+    _: &str,
+    _: &str,
+    query: server_spi::calendar::CalendarEventsQuery<'_>,
+  ) -> Result<server_spi::calendar::CalendarProviderListEventsResult, CalendarError> {
+    assert!(query.sync_token.is_none() && query.time_min.is_some() && query.time_max.is_some());
+    Ok(server_spi::calendar::CalendarProviderListEventsResult {
+      events: Vec::new(),
+      next_sync_token: Some("google-next".to_owned()),
+    })
+  }
+
+  async fn webhook_address(&self) -> Result<Option<String>, CalendarError> {
+    Ok(None)
+  }
+
+  async fn watch_calendar(
+    &self,
+    _: &str,
+    _: &str,
+    _: &str,
+  ) -> Result<Option<server_spi::calendar::CalendarProviderWatchResult>, CalendarError> {
+    unreachable!()
+  }
+
+  async fn stop_channel(&self, _: &str, _: &str, _: &str) -> Result<(), CalendarError> {
+    unreachable!()
+  }
+}
+
+impl server_spi::ServerExtension for EmptyGoogleCalendar {
+  fn edition_name(&self) -> &'static str {
+    "test"
+  }
+
+  fn quota_gate(&self) -> Arc<dyn server_spi::QuotaGate> {
+    unreachable!()
+  }
+
+  fn session_policy(&self) -> Arc<dyn server_spi::SessionPolicyHook> {
+    unreachable!()
+  }
+
+  fn copilot_policy(&self) -> Arc<dyn server_spi::CopilotPolicySpi> {
+    unreachable!()
+  }
+
+  fn calendar_provider_spi(&self) -> Option<Arc<dyn server_spi::CalendarProviderSpi>> {
+    Some(Arc::new(Self))
+  }
+}
+
+#[test]
+fn calendar_window_reconciles_only_complete_caldav_snapshots() {
+  let cluster = PgCluster::from_env_or_docker().expect("pg cluster");
+  let lease = lease_test_db(&cluster);
+  test_runtime().block_on(async {
+    let db = connect_test_db(lease.url(), 1).await;
+    let user_id = insert_user(&db, "calendar-window@example.com").await;
+    let reports = Arc::new(std::sync::Mutex::new((207, String::new())));
+    let current_report = Arc::clone(&reports);
+    let (addr, mock) = spawn_http_mock(move |req| {
+      let report = current_report.lock().unwrap();
+      let (status, body) = if req.contains("<D:sync-token>expired") {
+        (403, "<D:error xmlns:D='DAV:'><D:valid-sync-token/></D:error>")
+      } else if req.contains("<C:calendar-multiget") {
+        assert!(req.contains("<D:href>/cal/ended.ics</D:href>"));
+        assert!(req.contains("<D:href>/cal/series.ics</D:href>"));
+        (207, "<D:multistatus xmlns:D='DAV:'>
+          <D:response><D:href>/cal/ended.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status><D:propstat><D:prop/></D:propstat></D:response>
+          <D:response><D:href>/cal/series.ics</D:href><D:href>/cal/rdate.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>
+         </D:multistatus>")
+      } else {
+        (report.0, report.1.as_str())
+      };
+      format!(
+        "HTTP/1.1 {} Test\r\nConnection: close\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{}",
+        status,
+        body.len(),
+        body
+      )
+      .into_bytes()
+    })
+    .await;
+    let base = format!("http://{addr}");
+    let svc = CalendarService::new(db.clone(), "cal-window-key".to_owned(), base.clone())
+      .with_caldav_override(CalendarCaldavConfig {
+        enabled: true,
+        allow_insecure_http: Some(true),
+        block_private_network: Some(false),
+        ..CalendarCaldavConfig::default()
+      });
+    let account = svc
+      .upsert_account(UpsertCalendarAccountParams {
+        user_id,
+        provider: CalendarProviderName::CalDAV,
+        provider_account_id: "window-account".to_owned(),
+        display_name: None,
+        email: None,
+        provider_preset_id: None,
+        server_url: Some(base.clone()),
+        principal_url: None,
+        calendar_home_url: None,
+        username: Some("u".to_owned()),
+        auth_type: Some("basic".to_owned()),
+        access_token: TokenPatch::Set("p".to_owned()),
+        refresh_token: TokenPatch::Keep,
+        expires_at: None,
+        scope: None,
+        status: "active".to_owned(),
+        last_error: None,
+        refresh_interval_minutes: 30,
+      })
+      .await
+      .unwrap();
+    let sub = Uuid::new_v4().to_string();
+    sqlx::query(
+      "INSERT INTO calendar_subscriptions (id, account_id, provider, external_calendar_id, timezone, enabled, next_sync_at, created_at, updated_at)
+       VALUES ($1, $2, 'caldav', $3, 'UTC', true, now(), now(), now())",
+    )
+    .bind(&sub)
+    .bind(&account.id)
+    .bind(format!("{base}/cal/"))
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let now: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT date_trunc('second', clock_timestamp())")
+      .fetch_one(db.pool())
+      .await
+      .unwrap();
+    for (name, start, end) in [
+      ("inside", 0, 1),
+      ("history", -100, -99),
+      ("future", 190, 191),
+      ("cross-start", -91, -89),
+      ("cross-end", 179, 181),
+    ] {
+      sqlx::query(
+        "INSERT INTO calendar_events (id, subscription_id, external_event_id, recurrence_id, title, start_at_utc, end_at_utc, all_day, raw, created_at, updated_at)
+         VALUES ($1, $2, $3, $3, $4, $5, $6, false, '{}', now(), now())",
+      )
+      .bind(Uuid::new_v4().to_string())
+      .bind(&sub)
+      .bind(format!("{base}/cal/{name}.ics"))
+      .bind(name)
+      .bind(now + Duration::days(start))
+      .bind(now + Duration::days(end))
+      .execute(db.pool())
+      .await
+      .unwrap();
+    }
+    let day = now.format("%Y%m%d");
+    let old_day = (now - Duration::days(120)).format("%Y%m%d");
+    let ics_item = |id: &str, events: &str| {
+      format!("<D:response><D:href>/cal/{id}.ics</D:href><D:propstat><D:prop><C:calendar-data>BEGIN:VCALENDAR\n{events}END:VCALENDAR</C:calendar-data></D:prop></D:propstat></D:response>")
+    };
+    let event = |uid: &str, title: &str, date: &str, extra: &str| {
+      format!("BEGIN:VEVENT\nUID:{uid}\nSUMMARY:{title}\nDTSTART:{date}T090000Z\n{extra}END:VEVENT\n")
+    };
+    let valid_item = ics_item("valid", &event("valid", "valid", &day.to_string(), ""));
+    let master = event("series", "series", &old_day.to_string(), "RRULE:FREQ=WEEKLY\n");
+    let recurrence_id = format!("RECURRENCE-ID:{day}T090000Z\n");
+    let override_event = event("series", "override", &day.to_string(), &recurrence_id);
+    let cancelled_override = override_event.replace("END:VEVENT", "STATUS:CANCELLED\nEND:VEVENT");
+    let cancelled_master = master.replace("END:VEVENT", "STATUS:CANCELLED\nEND:VEVENT");
+    let rdate = ics_item("rdate", &event("rdate", "rdate", &old_day.to_string(), &format!("RDATE:{day}T090000Z\n")));
+    let ended = ics_item("ended", &event("ended", "ended", &old_day.to_string(), "RRULE:FREQ=DAILY;UNTIL=20000101T000000Z\n"));
+    let unmappable = ics_item("unmappable", &format!("BEGIN:VEVENT\nUID:unmappable\nDTSTART;VALUE=DATE;TZID=Mars/Olympus_Mons:{day}\nEND:VEVENT\n"));
+    let failed_item = "<D:response><D:href>/cal/failed.ics</D:href><D:status>HTTP/1.1 500 Error</D:status></D:response>";
+    let no_data = "<D:response><D:href>/cal/failed.ics</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response>";
+    let multistatus = |items: &str| {
+      format!("<D:multistatus xmlns:D='DAV:' xmlns:C='urn:ietf:params:xml:ns:caldav'>{items}</D:multistatus>")
+    };
+    let all_seeded = ["cross-end", "cross-start", "future", "history", "inside"];
+    let with_valid = ["cross-end", "cross-start", "future", "history", "inside", "valid"];
+    for (status, body, token, retry, expected) in [
+      (200, "<html>Sign in</html>".to_owned(), None, 1, all_seeded.as_slice()),
+      (207, multistatus(&format!("{valid_item}{failed_item}")), None, 0, with_valid.as_slice()),
+      (207, multistatus(no_data), None, 0, with_valid.as_slice()),
+      (207, multistatus(&unmappable), None, 0, with_valid.as_slice()),
+      (207, multistatus(""), Some("sync-token"), 0, with_valid.as_slice()),
+      (207, multistatus(&format!("{}{}{rdate}", ics_item("series", &format!("{master}{override_event}")), ended)),
+        Some("expired"), 0, &["ended", "future", "history", "override", "rdate", "series"]),
+      (207, multistatus(&format!("{}{ended}{rdate}", ics_item("series", &master))), None, 0,
+        &["ended", "future", "history", "rdate", "series"]),
+      (207, multistatus(&format!("{}{ended}{rdate}", ics_item("series", &override_event))), None, 0,
+        &["ended", "future", "history", "override", "rdate"]),
+      (207, multistatus(&format!("{}{ended}{rdate}", ics_item("series", &format!("{master}{override_event}")))), None, 0,
+        &["ended", "future", "history", "override", "rdate", "series"]),
+      (207, multistatus(&ics_item("series", &cancelled_override)), Some("sync-token"), 0,
+        &["ended", "future", "history", "rdate", "series"]),
+      (207, multistatus(&ics_item("series", &override_event)), Some("sync-token"), 0,
+        &["ended", "future", "history", "override", "rdate", "series"]),
+      (207, multistatus(&format!("{}{failed_item}", ics_item("series", &cancelled_override))), None, 0,
+        &["ended", "future", "history", "rdate", "series"]),
+      (207, multistatus(&format!("{}{failed_item}", ics_item("series", &cancelled_master))), None, 0,
+        &["ended", "future", "history", "rdate"]),
+      (207, multistatus(&format!("{}{ended}{rdate}", ics_item("series", &master))), None, 0,
+        &["ended", "future", "history", "rdate", "series"]),
+      (207, multistatus(&format!("{}{ended}{rdate}", ics_item("series", &format!("{cancelled_master}{override_event}")))), None, 0,
+        &["ended", "future", "history", "override", "rdate"]),
+      (207, multistatus(&format!("{}{ended}{rdate}", ics_item("series", &master))), None, 0,
+        &["ended", "future", "history", "rdate", "series"]),
+      (207, "<D:multistatus xmlns:D='DAV:'/>".to_owned(), None, 0, &["ended", "future", "history"]),
+    ] {
+      *reports.lock().unwrap() = (status, body);
+      sqlx::query("UPDATE calendar_subscriptions SET next_sync_at = now(), sync_token = $2 WHERE id = $1")
+        .bind(&sub)
+        .bind(token)
+        .execute(db.pool())
+        .await
+        .unwrap();
+      sync_subscription(&svc, &sub, SyncSubscriptionOptions::default()).await.unwrap();
+      let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM calendar_events WHERE subscription_id = $1 ORDER BY title",
+      )
+      .bind(&sub)
+      .fetch_all(db.pool())
+      .await
+      .unwrap();
+      let (retry_count, saved_token): (i32, Option<String>) =
+        sqlx::query_as("SELECT sync_retry_count, sync_token FROM calendar_subscriptions WHERE id = $1")
+          .bind(&sub)
+          .fetch_one(db.pool())
+          .await
+          .unwrap();
+      assert_eq!(retry_count, retry, "HTTP {status} with sync token {token:?}");
+      assert_eq!(titles, expected, "HTTP {status} with sync token {token:?}");
+      if token == Some("expired") {
+        assert!(saved_token.is_none());
+      }
+    }
+    mock.abort();
     db.pool().close().await;
   });
 }

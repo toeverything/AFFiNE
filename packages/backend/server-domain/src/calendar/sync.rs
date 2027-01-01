@@ -7,16 +7,16 @@ use super::caldav::CaldavCalendarProvider;
 use super::crypto::decrypt_token;
 use super::ical::{parse_js_iso_datetime, try_offset_at_utc_guess_ymd_f64};
 use super::{
-  CalendarAccountRecord, CalendarError, CalendarProviderEvent, CalendarProviderEventTime,
+  CalendarAccountRecord, CalendarError, CalendarProviderEvent, CalendarProviderEventRaw, CalendarProviderEventTime,
   CalendarProviderListEventsResult, CalendarProviderName, CalendarService, CalendarSubscriptionRecord, TokenPatch,
   internal_err, truncate_calendar_error,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use futures_util::{FutureExt as _, StreamExt as _};
 use server_db::WorkloadTier;
 use server_spi::{CalendarProviderSpi, calendar::CalendarEventsQuery};
 use sqlx::{Postgres, QueryBuilder, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use uuid::Uuid;
 const TOKEN_REFRESH_SKEW_SECS: i64 = 60;
@@ -199,8 +199,16 @@ pub async fn sync_subscription(
       return Ok(());
     }
   };
-  let time_min = (db_now - Duration::days(DEFAULT_PAST_DAYS)).to_rfc3339();
-  let time_max = (db_now + Duration::days(DEFAULT_FUTURE_DAYS)).to_rfc3339();
+  let window_now = match account.provider {
+    CalendarProviderName::CalDAV => db_now.with_nanosecond(0).expect("whole second"),
+    CalendarProviderName::Google => db_now,
+  };
+  let window = (
+    window_now - Duration::days(DEFAULT_PAST_DAYS),
+    window_now + Duration::days(DEFAULT_FUTURE_DAYS),
+  );
+  let time_min = window.0.to_rfc3339();
+  let time_max = window.1.to_rfc3339();
   // Step 2: Fetch events from upstream provider (zero DB conn held).
   let full_range = CalendarEventsQuery {
     sync_token: None,
@@ -214,17 +222,18 @@ pub async fn sync_subscription(
     },
     _ => full_range,
   };
-  let calendar_id = subscription.external_calendar_id.as_str();
-  let fetch_res = fetch_events_from_provider(service, &account, &access_token, calendar_id, query).await;
+  let fetch_res = fetch_events_from_provider(service, &account, &access_token, &subscription, query, window).await;
   let events_result = match fetch_res {
     Ok(res) => res,
     Err(CalendarError::SyncTokenInvalid(_)) => {
-      let reset = reset_sync_token_under_claim(service, &subscription.id, claimed_until).await?;
-      if !reset {
+      if !is_claim_still_valid(service, &subscription.id, claimed_until).await? {
         return Ok(());
       }
-      match fetch_events_from_provider(service, &account, &access_token, calendar_id, full_range).await {
-        Ok(res) => res,
+      match fetch_events_from_provider(service, &account, &access_token, &subscription, full_range, window).await {
+        Ok(res) => FetchedEvents {
+          clear_sync_token: true,
+          ..res
+        },
         Err(retry_err) => {
           handle_sync_failure(
             service,
@@ -345,11 +354,10 @@ pub(crate) async fn ensure_access_token(
     return Ok(None);
   };
   let refreshed = oauth.refresh_tokens(&refresh).await?;
-  let saved = if let Some((sub_id, claimed_until)) = claim {
+  let saved = if let Some(claim) = claim {
     update_tokens_under_claim(
       service,
-      sub_id,
-      claimed_until,
+      claim,
       &account.id,
       &refreshed.access_token,
       refreshed.refresh_token.as_deref().unwrap_or(&refresh),
@@ -376,23 +384,47 @@ pub(crate) async fn ensure_access_token(
   }
   Ok(Some(refreshed.access_token))
 }
+struct FetchedEvents {
+  result: CalendarProviderListEventsResult,
+  coverage: EventCoverage,
+  clear_sync_token: bool,
+}
+
+enum EventCoverage {
+  Incremental,
+  IncompleteCaldavSnapshot,
+  CompleteCaldavSnapshot(CaldavSnapshot),
+}
+
+struct CaldavSnapshot {
+  window: (DateTime<Utc>, DateTime<Utc>),
+  missing_recurring_resources: Vec<String>,
+  deleted_recurring_resources: Vec<String>,
+}
+
 async fn fetch_events_from_provider(
   service: &CalendarService,
   account: &CalendarAccountRecord,
   access_token: &str,
-  calendar_id: &str,
+  subscription: &CalendarSubscriptionRecord,
   query: CalendarEventsQuery<'_>,
-) -> Result<CalendarProviderListEventsResult, CalendarError> {
-  match account.provider {
+  window: (DateTime<Utc>, DateTime<Utc>),
+) -> Result<FetchedEvents, CalendarError> {
+  let calendar_id = subscription.external_calendar_id.as_str();
+  let (result, coverage) = match account.provider {
     CalendarProviderName::Google => {
       let oauth = service
         .oauth_provider()
         .ok_or_else(|| CalendarError::Internal("calendar provider google is not available".to_owned()))?;
-      oauth.list_events(access_token, calendar_id, query).await
+      (
+        oauth.list_events(access_token, calendar_id, query).await?,
+        EventCoverage::Incremental,
+      )
     }
     CalendarProviderName::CalDAV => {
-      CaldavCalendarProvider::new(service.load_caldav_config().await?)
-        .list_events(
+      let provider = CaldavCalendarProvider::new(service.load_caldav_config().await?);
+      let (result, complete) = provider
+        .list_events_with_coverage(
           account,
           access_token,
           calendar_id,
@@ -400,40 +432,60 @@ async fn fetch_events_from_provider(
           query.time_min,
           query.time_max,
         )
-        .await
+        .await?;
+      let snapshot = if complete {
+        let returned: HashSet<&str> = result.events.iter().map(|event| event.id.as_str()).collect();
+        // A recurring resource can exist without an instance in this window.
+        // Check missing resources by href before using their absence as proof of deletion.
+        let missing_recurring_resources: Vec<String> = {
+          let mut conn = service.read_conn("read recurring calendar resources").await?;
+          sqlx::query_scalar(
+            r#"SELECT DISTINCT external_event_id FROM calendar_events
+               WHERE subscription_id = $1 AND NOT (external_event_id = ANY($2))
+                 AND regexp_replace(raw->>'ical', '\r?\n[ \t]', '', 'g') ~* '(^|\n)(RRULE|RDATE|RECURRENCE-ID)[:;]'"#,
+          )
+          .bind(&subscription.id)
+          .bind(returned.iter().copied().collect::<Vec<_>>())
+          .fetch_all(&mut *conn)
+          .await
+          .map_err(internal_err("read recurring calendar resources"))?
+        };
+        let missing = missing_recurring_resources
+          .iter()
+          .map(String::as_str)
+          .collect::<Vec<_>>();
+        let deleted_recurring_resources = provider
+          .deleted_recurring_resources(account, access_token, calendar_id, &missing)
+          .await?;
+        EventCoverage::CompleteCaldavSnapshot(CaldavSnapshot {
+          window,
+          missing_recurring_resources,
+          deleted_recurring_resources,
+        })
+      } else if query.sync_token.is_some() {
+        EventCoverage::Incremental
+      } else {
+        EventCoverage::IncompleteCaldavSnapshot
+      };
+      (result, snapshot)
     }
-  }
+  };
+  Ok(FetchedEvents {
+    result,
+    coverage,
+    clear_sync_token: false,
+  })
 }
-async fn reset_sync_token_under_claim(
-  service: &CalendarService,
-  subscription_id: &str,
-  claimed_until: DateTime<Utc>,
-) -> Result<bool, CalendarError> {
-  let mut tx = service
-    .begin_tx(WorkloadTier::InteractiveWrite, "begin reset sync_token")
-    .await?;
-  if !lock_and_verify_claim(tx.tx_mut(), subscription_id, claimed_until).await? {
-    return Ok(false);
-  }
-  sqlx::query("UPDATE calendar_subscriptions SET sync_token = NULL, updated_at = clock_timestamp() WHERE id = $1")
-    .bind(subscription_id)
-    .execute(&mut **tx.tx_mut())
-    .await
-    .map_err(internal_err("reset sync_token"))?;
-  tx.commit().await.map_err(internal_err("commit reset sync_token"))?;
-  Ok(true)
-}
-#[allow(clippy::too_many_arguments)]
 async fn update_tokens_under_claim(
   service: &CalendarService,
-  subscription_id: &str,
-  claimed_until: DateTime<Utc>,
+  claim: (&str, DateTime<Utc>),
   account_id: &str,
   access_token: &str,
   refresh_token: &str,
   expires_at: Option<DateTime<Utc>>,
   scope: Option<&str>,
 ) -> Result<bool, CalendarError> {
+  let (subscription_id, claimed_until) = claim;
   let private_key = service.try_effective_private_key().await?;
   let enc_access = super::crypto::encrypt_token(&private_key, access_token).map_err(CalendarError::Domain)?;
   let enc_refresh = super::crypto::encrypt_token(&private_key, refresh_token).map_err(CalendarError::Domain)?;
@@ -480,6 +532,7 @@ struct MappedCalendarEvent<'a> {
 struct PreparedEvents<'a> {
   events: Vec<MappedCalendarEvent<'a>>,
   cancelled_ids: Vec<&'a str>,
+  cancelled_instances: Vec<(&'a str, &'a str)>,
   failed_event_ids: Vec<&'a str>,
 }
 fn prepare_events<'a>(
@@ -488,13 +541,10 @@ fn prepare_events<'a>(
 ) -> Result<PreparedEvents<'a>, CalendarError> {
   let mut deduped: Vec<Result<MappedCalendarEvent<'a>, CalendarError>> = Vec::new();
   let mut seen: HashMap<(&'a str, &'a str), usize> = HashMap::new();
-  let mut cancelled_ids: Vec<&'a str> = Vec::new();
+  let mut cancelled_ids = Vec::new();
+  let mut cancelled_instances = Vec::new();
   let mut failed_event_ids: Vec<&'a str> = Vec::new();
   for event in events {
-    if event.status.as_deref() == Some("cancelled") {
-      cancelled_ids.push(event.id.as_str());
-      continue;
-    }
     let recurrence_id = event
       .original_start_time
       .as_ref()
@@ -505,6 +555,14 @@ fn prepare_events<'a>(
           .or_else(|| t.date.as_deref().filter(|s| !s.is_empty()))
       })
       .unwrap_or(event.id.as_str());
+    if event.status.as_deref() == Some("cancelled") {
+      if matches!(event.raw, CalendarProviderEventRaw::Ical { .. }) && event.original_start_time.is_some() {
+        cancelled_instances.push((event.id.as_str(), recurrence_id));
+      } else {
+        cancelled_ids.push(event.id.as_str());
+      }
+      continue;
+    }
     let entry = match resolve_event_times(event, fallback_tz) {
       Ok(None) => {
         failed_event_ids.push(event.id.as_str());
@@ -550,6 +608,7 @@ fn prepare_events<'a>(
   Ok(PreparedEvents {
     events,
     cancelled_ids,
+    cancelled_instances,
     failed_event_ids,
   })
 }
@@ -558,9 +617,10 @@ async fn persist_events_under_claim(
   subscription_id: &str,
   claimed_until: DateTime<Utc>,
   fallback_tz: Option<&str>,
-  result: &CalendarProviderListEventsResult,
+  fetched: &FetchedEvents,
 ) -> Result<bool, CalendarError> {
   // Map and deduplicate outside the PostgreSQL transaction so row locks stay short.
+  let result = &fetched.result;
   let prepared = prepare_events(&result.events, fallback_tz)?;
   let mut tx = service
     .begin_tx(WorkloadTier::LongQuery, "begin persist_events_under_claim")
@@ -612,18 +672,70 @@ async fn persist_events_under_claim(
   if !prepared.failed_event_ids.is_empty() {
     tracing::warn!(subscription_id = %subscription_id, failed_count = prepared.failed_event_ids.len(), "skipped unmappable calendar events");
   }
-  if !prepared.cancelled_ids.is_empty() {
-    sqlx::query("DELETE FROM calendar_events WHERE subscription_id = $1 AND external_event_id = ANY($2)")
+  if let EventCoverage::CompleteCaldavSnapshot(snapshot) = &fetched.coverage
+    && prepared.failed_event_ids.is_empty()
+  {
+    let (event_ids, recurrence_ids): (Vec<_>, Vec<_>) = prepared
+      .events
+      .iter()
+      .map(|event| (event.external_event_id, event.recurrence_id))
+      .unzip();
+    let resources: Vec<_> = result.events.iter().map(|event| event.id.as_str()).collect();
+    sqlx::query(
+      r#"DELETE FROM calendar_events AS event
+         WHERE event.subscription_id = $1
+           AND (event.external_event_id = ANY($6)
+                OR event.external_event_id = ANY($7)
+                OR (NOT (event.external_event_id = ANY($8))
+                    AND ((event.start_at_utc < $3 AND event.end_at_utc > $2)
+                         OR (event.start_at_utc = event.end_at_utc
+                             AND event.start_at_utc >= $2 AND event.start_at_utc < $3))))
+           AND NOT EXISTS (
+             SELECT 1 FROM unnest($4::text[], $5::text[]) AS kept(external_id, recurrence_id)
+             WHERE kept.external_id = event.external_event_id
+               AND kept.recurrence_id = COALESCE(event.recurrence_id, event.external_event_id)
+           )"#,
+    )
+    .bind(subscription_id)
+    .bind(snapshot.window.0)
+    .bind(snapshot.window.1)
+    .bind(event_ids)
+    .bind(recurrence_ids)
+    .bind(&snapshot.deleted_recurring_resources)
+    .bind(resources)
+    .bind(&snapshot.missing_recurring_resources)
+    .execute(&mut **tx.tx_mut())
+    .await
+    .map_err(internal_err("delete absent CalDAV events"))?;
+  } else {
+    if !prepared.cancelled_ids.is_empty() {
+      sqlx::query("DELETE FROM calendar_events WHERE subscription_id = $1 AND external_event_id = ANY($2)")
+        .bind(subscription_id)
+        .bind(&prepared.cancelled_ids)
+        .execute(&mut **tx.tx_mut())
+        .await
+        .map_err(internal_err("delete cancelled calendar_events"))?;
+    }
+    if !prepared.cancelled_instances.is_empty() {
+      let (event_ids, recurrence_ids): (Vec<_>, Vec<_>) = prepared.cancelled_instances.into_iter().unzip();
+      sqlx::query(
+        r#"DELETE FROM calendar_events AS event
+           USING unnest($2::text[], $3::text[]) AS cancelled(external_id, recurrence_id)
+           WHERE event.subscription_id = $1 AND event.external_event_id = cancelled.external_id
+             AND COALESCE(event.recurrence_id, event.external_event_id) = cancelled.recurrence_id"#,
+      )
       .bind(subscription_id)
-      .bind(&prepared.cancelled_ids)
+      .bind(event_ids)
+      .bind(recurrence_ids)
       .execute(&mut **tx.tx_mut())
       .await
-      .map_err(internal_err("delete cancelled calendar_events"))?;
+      .map_err(internal_err("delete cancelled calendar event instances"))?;
+    }
   }
-  if let Some(ref next_token) = result.next_sync_token {
+  if result.next_sync_token.is_some() || fetched.clear_sync_token {
     sqlx::query("UPDATE calendar_subscriptions SET sync_token = $2, updated_at = clock_timestamp() WHERE id = $1")
       .bind(subscription_id)
-      .bind(next_token)
+      .bind(result.next_sync_token.as_deref())
       .execute(&mut **tx.tx_mut())
       .await
       .map_err(internal_err("update sync_token"))?;

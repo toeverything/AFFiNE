@@ -21,6 +21,7 @@ pub struct DavPropstat {
 #[derive(Clone, Debug, Default)]
 pub struct DavResponse {
   pub href: Option<String>,
+  pub extra_hrefs: Vec<String>,
   pub status_code: Option<u16>,
   pub propstats: Vec<DavPropstat>,
 }
@@ -51,15 +52,19 @@ pub struct DavMultistatus {
   pub sync_token: Option<String>,
 }
 fn parse_http_status_code(text: &str) -> Option<u16> {
-  for token in text.split_whitespace() {
-    if token.len() == 3
-      && token.bytes().all(|b| b.is_ascii_digit())
-      && let Ok(code) = token.parse::<u16>()
-    {
-      return Some(code);
-    }
+  let mut parts = text.split_whitespace();
+  let version = parts.next()?;
+  let code = parts.next()?;
+  if !version
+    .get(..5)
+    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("HTTP/"))
+    || version.len() == 5
+    || code.len() != 3
+    || !code.bytes().all(|b| b.is_ascii_digit())
+  {
+    return None;
   }
-  None
+  code.parse().ok()
 }
 pub fn decode_xml_entities(input: &str) -> String {
   if !input.contains('&') {
@@ -101,62 +106,76 @@ pub fn decode_xml_entities(input: &str) -> String {
 }
 /// Parses a WebDAV `multistatus` XML payload using streaming `xmlparser`.
 /// DTD declarations and external entities are ignored/rejected (XXE-safe).
-pub fn parse_multistatus(xml: &str) -> DavMultistatus {
+pub fn parse_multistatus(xml: &str) -> Result<DavMultistatus, CalendarError> {
+  let invalid = || CalendarError::ProviderRequest {
+    status: 502,
+    message: "Invalid CalDAV multistatus document.".to_owned(),
+  };
+  let mut has_root = false;
   let mut result = DavMultistatus::default();
-  let mut stack: Vec<String> = Vec::new();
+  let mut stack: Vec<(&str, &str, String)> = Vec::new();
   let mut current_response: Option<DavResponse> = None;
   let mut current_propstat: Option<DavPropstat> = None;
   let mut text_buf = String::new();
   for token in xmlparser::Tokenizer::from(xml) {
-    let Ok(tok) = token else {
-      break;
-    };
-    match tok {
+    match token.map_err(|_| invalid())? {
       xmlparser::Token::DtdStart { .. }
       | xmlparser::Token::EntityDeclaration { .. }
       | xmlparser::Token::DtdEnd { .. } => {
         // Ignore DTD/entity declarations completely (XXE-safe).
       }
-      xmlparser::Token::ElementStart { local, .. } => {
-        if stack.len() >= MAX_XML_DEPTH {
-          break;
+      xmlparser::Token::ElementStart { prefix, local, .. } => {
+        if stack.len() >= MAX_XML_DEPTH || stack.last().is_some_and(|(_, _, name)| name == "calendar-data") {
+          return Err(invalid());
         }
         let name = local.as_str().to_ascii_lowercase();
-        text_buf.clear();
-        if name == "response" {
+        let parent = stack.last().map(|(_, _, name)| name.as_str());
+        let inside_prop = stack.get(3).is_some_and(|(_, _, name)| name == "prop");
+        if stack.is_empty() {
+          if has_root || name != "multistatus" {
+            return Err(invalid());
+          }
+          has_root = true;
+        } else if name == "response" && !inside_prop {
+          if stack.len() != 1 {
+            return Err(invalid());
+          }
           current_response = Some(DavResponse::default());
-        } else if name == "propstat" && current_response.is_some() {
+        } else if name == "propstat" && !inside_prop {
+          if parent != Some("response") {
+            return Err(invalid());
+          }
           current_propstat = Some(DavPropstat::default());
         } else if name == "calendar"
-          && stack.last().is_some_and(|p| p == "resourcetype")
+          && parent == Some("resourcetype")
           && let Some(ps) = current_propstat.as_mut()
         {
           ps.is_calendar = true;
         }
-        stack.push(name);
+        text_buf.clear();
+        stack.push((prefix.as_str(), local.as_str(), name));
       }
       xmlparser::Token::ElementEnd { end, .. } => {
         let closing = matches!(end, xmlparser::ElementEnd::Empty | xmlparser::ElementEnd::Close(_, _));
         if !closing {
           continue;
         }
-        let Some(closed) = stack.pop() else {
-          continue;
-        };
-        let parent = stack.last().map(String::as_str);
-        let grandparent = stack
-          .len()
-          .checked_sub(2)
-          .and_then(|idx| stack.get(idx))
-          .map(String::as_str);
+        let (prefix, local, closed) = stack.pop().ok_or_else(invalid)?;
+        if let xmlparser::ElementEnd::Close(close_prefix, close_local) = end
+          && (prefix != close_prefix.as_str() || local != close_local.as_str())
+        {
+          return Err(invalid());
+        }
+        let parent = stack.last().map(|(_, _, name)| name.as_str());
+        let grandparent = stack.iter().rev().nth(1).map(|(_, _, name)| name.as_str());
         let text = text_buf.trim().to_owned();
         match closed.as_str() {
-          "response" => {
+          "response" if stack.len() == 1 => {
             if let Some(resp) = current_response.take() {
               result.responses.push(resp);
             }
           }
-          "propstat" => {
+          "propstat" if stack.len() == 2 && parent == Some("response") => {
             if let (Some(resp), Some(ps)) = (current_response.as_mut(), current_propstat.take()) {
               resp.propstats.push(ps);
             }
@@ -169,9 +188,13 @@ pub fn parse_multistatus(xml: &str) -> DavMultistatus {
           "href" => {
             if !text.is_empty() {
               match parent {
-                Some("response") => {
+                Some("response") if stack.len() == 2 => {
                   if let Some(resp) = current_response.as_mut() {
-                    resp.href = Some(text);
+                    if resp.href.is_none() {
+                      resp.href = Some(text);
+                    } else {
+                      resp.extra_hrefs.push(text);
+                    }
                   }
                 }
                 Some("current-user-principal") => {
@@ -199,8 +222,10 @@ pub fn parse_multistatus(xml: &str) -> DavMultistatus {
               }
             }
           }
-          "status" => {
-            let code = parse_http_status_code(&text);
+          "status"
+            if (stack.len() == 2 && parent == Some("response")) || (stack.len() == 3 && parent == Some("propstat")) =>
+          {
+            let code = Some(parse_http_status_code(&text).ok_or_else(invalid)?);
             if parent == Some("propstat") {
               if let Some(ps) = current_propstat.as_mut() {
                 ps.status_code = code;
@@ -251,15 +276,24 @@ pub fn parse_multistatus(xml: &str) -> DavMultistatus {
         text_buf.clear();
       }
       xmlparser::Token::Text { text } => {
+        if stack.len() == 1 && !text.as_str().trim().is_empty() {
+          return Err(invalid());
+        }
         text_buf.push_str(&decode_xml_entities(text.as_str()));
       }
       xmlparser::Token::Cdata { text, .. } => {
+        if stack.len() == 1 && !text.as_str().trim().is_empty() {
+          return Err(invalid());
+        }
         text_buf.push_str(text.as_str());
       }
       _ => {}
     }
   }
-  result
+  if !has_root || !stack.is_empty() {
+    return Err(invalid());
+  }
+  Ok(result)
 }
 pub fn extract_calendar_timezone(text: &str) -> Option<String> {
   for line in text.lines() {
@@ -784,10 +818,20 @@ pub fn try_parse_ical_events(
   href: &str,
   etag: Option<&str>,
 ) -> Result<Vec<CalendarProviderEvent>, CalendarError> {
+  parse_ical_resource(ical, href, etag).map(|(events, _)| events)
+}
+
+pub(super) fn parse_ical_resource(
+  ical: &str,
+  href: &str,
+  etag: Option<&str>,
+) -> Result<(Vec<CalendarProviderEvent>, bool), CalendarError> {
   use std::collections::HashMap;
   let mut events = Vec::new();
   let shared_ical: Arc<str> = Arc::from(ical);
-  let lines = unfold_ical_lines(ical);
+  let lines = unfold_ical_lines(ical.trim().trim_start_matches('\u{feff}').trim_start());
+  let mut complete = lines.first().is_some_and(|line| line == "BEGIN:VCALENDAR")
+    && lines.last().is_some_and(|line| line == "END:VCALENDAR");
   type IcalPropMap = HashMap<String, Vec<(String, HashMap<String, String>)>>;
   let mut current: Option<IcalPropMap> = None;
   let mut nested_depth: usize = 0;
@@ -834,8 +878,13 @@ pub fn try_parse_ical_events(
         .transpose()?
         .flatten();
       let (Some(start), Some(end)) = (start, end) else {
+        complete = false;
         continue;
       };
+      if read_prop("RECURRENCE-ID").is_some() && original_start_time.is_none() {
+        complete = false;
+        continue;
+      }
       let updated = read_prop("LAST-MODIFIED")
         .or_else(|| read_prop("DTSTAMP"))
         .map(|(v, _)| parse_ical_datetime_to_rfc3339(v, None, href))
@@ -885,8 +934,44 @@ pub fn try_parse_ical_events(
       .or_default()
       .push((value.to_owned(), line_params));
   }
-  Ok(events)
+  let complete = complete && current.is_none() && !events.is_empty();
+  Ok((events, complete))
 }
 pub fn parse_ical_events(ical: &str, href: &str, etag: Option<&str>) -> Vec<CalendarProviderEvent> {
   try_parse_ical_events(ical, href, etag).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn calendar_multistatus_requires_a_complete_document() {
+    for (xml, expected_count) in [
+      ("<D:multistatus xmlns:D='DAV:'/>", 0),
+      ("<D:MULTISTATUS xmlns:D='DAV:'></D:MULTISTATUS>", 0),
+      ("<multistatus><response/><response/></multistatus>", 2),
+      ("<!DOCTYPE multistatus SYSTEM 'urn:example:dav'><multistatus/>", 0),
+    ] {
+      assert_eq!(parse_multistatus(xml).unwrap().responses.len(), expected_count, "{xml}");
+    }
+    let report = parse_multistatus(
+      "<multistatus><response><href>/a</href><href>/b</href><status>http/1.1 404 Not Found</status></response></multistatus>",
+    ).unwrap();
+    assert_eq!(report.responses[0].href.as_deref(), Some("/a"));
+    assert_eq!(report.responses[0].extra_hrefs, ["/b"]);
+    assert_eq!(report.responses[0].status_code, Some(404));
+    for xml in [
+      "",
+      "<html><body>Sign in</body></html>",
+      "<error/>",
+      "<multistatus><response/>",
+      "<multistatus><response></multistatus>",
+      "<multistatus><response broken=></response></multistatus>",
+      "<multistatus/><multistatus/>",
+      "<multistatus><response><status>HTTP/ 200</status></response></multistatus>",
+    ] {
+      assert!(parse_multistatus(xml).is_err(), "{xml}");
+    }
+  }
 }

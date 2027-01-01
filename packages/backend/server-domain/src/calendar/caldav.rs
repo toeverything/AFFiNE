@@ -8,7 +8,9 @@
 //! - Discovery (`/.well-known/caldav` fallback to `serverUrl` -> principal ->
 //!   calendar-home-set), calendar listing (`PROPFIND`), and incremental or
 //!   time-range event sync (`REPORT sync-collection` / `calendar-query`).
-use super::ical::{escape_xml, format_utc_for_ical, parse_multistatus, try_parse_ical_events};
+use super::ical::{
+  DavMultistatus, escape_xml, format_utc_for_ical, parse_ical_resource, parse_multistatus, try_parse_ical_events,
+};
 use super::{
   CalendarAccountRecord, CalendarError, CalendarProviderCalendar, CalendarProviderEvent, CalendarProviderEventRaw,
   CalendarProviderEventTime, CalendarProviderListEventsResult,
@@ -24,7 +26,8 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::time::Duration;
 use url::Url;
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
@@ -143,6 +146,14 @@ pub fn map_safe_fetch_error(err: SafeFetchError) -> CalendarError {
     },
   }
 }
+fn parse_dav_body(body: &[u8]) -> Result<DavMultistatus, CalendarError> {
+  let xml = std::str::from_utf8(body).map_err(|_| CalendarError::ProviderRequest {
+    status: 502,
+    message: "Invalid UTF-8 in the CalDAV response.".to_owned(),
+  })?;
+  parse_multistatus(xml)
+}
+
 fn resolve_href(href: &str, base_url: &str) -> String {
   Url::parse(base_url)
     .and_then(|base| base.join(href))
@@ -585,7 +596,7 @@ impl CaldavCalendarProvider {
         message: text,
       });
     }
-    let ms = parse_multistatus(&text);
+    let ms = parse_dav_body(&resp.body)?;
     let mut calendars = Vec::new();
     for item in ms.responses {
       let Some(href) = item.href.as_deref() else {
@@ -616,6 +627,21 @@ impl CaldavCalendarProvider {
     time_min: Option<&str>,
     time_max: Option<&str>,
   ) -> Result<CalendarProviderListEventsResult, CalendarError> {
+    self
+      .list_events_with_coverage(account, password, calendar_id, sync_token, time_min, time_max)
+      .await
+      .map(|(result, _)| result)
+  }
+
+  pub(super) async fn list_events_with_coverage(
+    &self,
+    account: &CalendarAccountRecord,
+    password: &str,
+    calendar_id: &str,
+    sync_token: Option<&str>,
+    time_min: Option<&str>,
+    time_max: Option<&str>,
+  ) -> Result<(CalendarProviderListEventsResult, bool), CalendarError> {
     let Some(server_url) = account.server_url.as_deref() else {
       return Err(CalendarError::bad_request(
         "caldav_account_missing",
@@ -636,9 +662,9 @@ impl CaldavCalendarProvider {
     let calendar_url = resolve_href(calendar_id, server_url);
     if let Some(token) = sync_token {
       match self.sync_collection(&mut client, &calendar_url, token).await {
-        Ok(res) => return Ok(res),
+        Ok(res) => return Ok((res, false)),
         Err(CalendarError::ProviderRequest {
-          status: 403 | 404 | 409 | 410 | 501,
+          status: 403 | 404 | 405 | 409 | 410 | 501,
           message,
         }) => {
           return Err(CalendarError::SyncTokenInvalid(message));
@@ -690,7 +716,7 @@ impl CaldavCalendarProvider {
         message: text,
       });
     }
-    let ms = parse_multistatus(&text);
+    let ms = parse_dav_body(&resp.body)?;
     let base = resp.final_url.as_str();
     let principal = ms
       .responses
@@ -729,7 +755,7 @@ impl CaldavCalendarProvider {
         message: text,
       });
     }
-    let ms = parse_multistatus(&text);
+    let ms = parse_dav_body(&resp.body)?;
     let base = resp.final_url.as_str();
     ms.responses
       .first()
@@ -767,7 +793,7 @@ impl CaldavCalendarProvider {
         message: text,
       });
     }
-    let ms = parse_multistatus(&text);
+    let ms = parse_dav_body(&resp.body)?;
     let mut events = Vec::new();
     for item in ms.responses {
       let Some(href) = item.href.as_deref() else {
@@ -821,7 +847,7 @@ impl CaldavCalendarProvider {
     calendar_url: &str,
     time_min: Option<&str>,
     time_max: Option<&str>,
-  ) -> Result<CalendarProviderListEventsResult, CalendarError> {
+  ) -> Result<(CalendarProviderListEventsResult, bool), CalendarError> {
     let time_range = match (time_min, time_max) {
       (Some(min), Some(max)) => format!(
         r#"<C:time-range start="{}" end="{}" />"#,
@@ -854,33 +880,247 @@ impl CaldavCalendarProvider {
         message: text,
       });
     }
-    let ms = parse_multistatus(&text);
+    let ms = parse_dav_body(&resp.body)?;
     let mut events = Vec::new();
+    let mut complete = resp.status.as_u16() == 207 && time_min.is_some() && time_max.is_some();
     for item in ms.responses {
       let Some(href) = item.href.as_deref() else {
+        complete = false;
         continue;
       };
-      let Some(ps) = item.best_propstat() else {
+      if !item.extra_hrefs.is_empty() || item.status_code.is_some_and(|code| !(200..300).contains(&code)) {
+        complete = false;
+        continue;
+      }
+      let mut successful = item
+        .propstats
+        .iter()
+        .filter(|ps| ps.status_code.is_none_or(|code| (200..300).contains(&code)));
+      let Some(ps) = successful.clone().find(|ps| ps.calendar_data.is_some()) else {
+        complete = false;
         continue;
       };
-      let Some(calendar_data) = ps.calendar_data.as_deref() else {
+      let Ok(id) = Url::parse(calendar_url).and_then(|base| base.join(href)) else {
+        complete = false;
         continue;
       };
-      events.extend(try_parse_ical_events(
-        calendar_data,
-        &resolve_href(href, calendar_url),
-        ps.getetag.as_deref(),
-      )?);
+      let (parsed, resource_complete) = parse_ical_resource(
+        ps.calendar_data.as_deref().unwrap_or_default(),
+        id.as_str(),
+        ps.getetag
+          .as_deref()
+          .or_else(|| successful.find_map(|ps| ps.getetag.as_deref())),
+      )?;
+      complete &= resource_complete;
+      events.extend(parsed);
     }
-    Ok(CalendarProviderListEventsResult {
-      events,
-      next_sync_token: None,
-    })
+    if !complete && time_min.is_some() && time_max.is_some() {
+      tracing::warn!("incomplete CalDAV calendar-query");
+    }
+    Ok((
+      CalendarProviderListEventsResult {
+        events,
+        next_sync_token: None,
+      },
+      complete,
+    ))
+  }
+
+  pub(super) async fn deleted_recurring_resources(
+    &self,
+    account: &CalendarAccountRecord,
+    password: &str,
+    calendar_id: &str,
+    missing: &[&str],
+  ) -> Result<Vec<String>, CalendarError> {
+    let server_url = account.server_url.as_deref().unwrap_or(calendar_id);
+    let calendar_url = resolve_href(calendar_id, server_url);
+    let Ok(base) = Url::parse(&calendar_url) else {
+      return Ok(Vec::new());
+    };
+    let username = account
+      .username
+      .as_deref()
+      .or(account.email.as_deref())
+      .unwrap_or_default();
+    let mut client = CaldavClient::new(
+      &self.config,
+      username.to_owned(),
+      password.to_owned(),
+      CalendarCaldavAuthType::parse(account.auth_type.as_deref()),
+    );
+    let mut deleted = Vec::new();
+    for chunk in missing.chunks(100) {
+      let mut requested = HashSet::new();
+      let mut body = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<C:calendar-multiget xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><D:getetag/></D:prop>"#,
+      );
+      for &id in chunk {
+        if let Ok(url) = Url::parse(id)
+          && url.origin() == base.origin()
+        {
+          let href = &url[url::Position::BeforePath..url::Position::AfterQuery];
+          let _ = write!(body, "<D:href>{}</D:href>", escape_xml(href));
+          requested.insert(id);
+        }
+      }
+      if requested.is_empty() {
+        continue;
+      }
+      body.push_str("</C:calendar-multiget>");
+      let response = client
+        .request(webdav_method("REPORT"), &calendar_url, "0", body)
+        .await?;
+      if response.status.as_u16() != 207 {
+        tracing::warn!(status = %response.status, "CalDAV calendar-multiget did not confirm deletions");
+        continue;
+      }
+      let report = parse_dav_body(&response.body)?;
+      let mut statuses = HashMap::new();
+      for item in report.responses {
+        let missing = item.status_code == Some(404) && item.propstats.is_empty();
+        for href in item.href.iter().chain(&item.extra_hrefs) {
+          let id = resolve_href(href, &calendar_url);
+          if requested.contains(id.as_str()) {
+            statuses
+              .entry(id)
+              .and_modify(|deleted| *deleted = false)
+              .or_insert(missing);
+          }
+        }
+      }
+      deleted.extend(statuses.into_iter().filter_map(|(id, deleted)| deleted.then_some(id)));
+    }
+    Ok(deleted)
   }
 }
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[tokio::test]
+  async fn calendar_query_only_marks_complete_window_reports() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let ical = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART:20270101T120000Z\nEND:VEVENT\nEND:VCALENDAR";
+    let event = format!(
+      "<response><href>/cal/a.ics</href><propstat><prop><getetag>etag</getetag></prop></propstat><propstat><prop><calendar-data>{ical}</calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>"
+    );
+    let extension =
+      "<X:status>confirmed</X:status><X:response><X:propstat><X:status>confirmed</X:status></X:propstat></X:response>";
+    for (status, body, expected) in [
+      (207, format!("<multistatus>{event}</multistatus>"), Some((true, 1))),
+      (207, "<multistatus/>".to_owned(), Some((true, 0))),
+      (
+        207,
+        format!(
+          "<multistatus xmlns:X='urn:example'>{}</multistatus>",
+          event.replace(
+            &format!("<calendar-data>{ical}</calendar-data>"),
+            &format!("{extension}<calendar-data>\n  <![CDATA[\u{feff}\n{ical}\r\n    ]]>\n  </calendar-data>")
+          )
+        ),
+        Some((true, 1)),
+      ),
+      (
+        207,
+        format!(
+          "<multistatus>{}</multistatus>",
+          event.replace("</href>", "</href><href>/cal/b.ics</href>")
+        ),
+        Some((false, 0)),
+      ),
+      (
+        207,
+        format!(
+          "<multistatus>{event}<response><href>/cal/b.ics</href><status>HTTP/1.1 500 Error</status></response></multistatus>"
+        ),
+        Some((false, 1)),
+      ),
+      (
+        207,
+        format!(
+          "<multistatus>{event}<response><href>/cal/b.ics</href><propstat><prop/><status>HTTP/1.1 403 Forbidden</status></propstat></response></multistatus>"
+        ),
+        Some((false, 1)),
+      ),
+      (
+        207,
+        "<multistatus><response><propstat><prop/></propstat></response></multistatus>".to_owned(),
+        Some((false, 0)),
+      ),
+      (
+        207,
+        "<multistatus><response><href>/cal/</href><propstat><prop/></propstat></response></multistatus>".to_owned(),
+        Some((false, 0)),
+      ),
+      (200, "<html>Sign in</html>".to_owned(), None),
+    ] {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let url = format!("http://{}/cal/", listener.local_addr().unwrap());
+      let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+          let count = socket.read(&mut chunk).await.unwrap();
+          assert!(count > 0);
+          request.extend_from_slice(&chunk[..count]);
+          if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+            let length = String::from_utf8_lossy(&request[..end])
+              .lines()
+              .filter_map(|line| line.split_once(':'))
+              .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+              .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+            if request.len() >= end + 4 + length {
+              break;
+            }
+          }
+        }
+        socket
+          .write_all(
+            format!(
+              "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\r\n{body}",
+              body.len()
+            )
+            .as_bytes(),
+          )
+          .await
+          .unwrap();
+        socket.shutdown().await.unwrap();
+      });
+      let config = CalendarCaldavConfig {
+        allow_insecure_http: Some(true),
+        block_private_network: Some(false),
+        ..CalendarCaldavConfig::default()
+      };
+      let mut client = CaldavClient::new(&config, "u".to_owned(), "p".to_owned(), CalendarCaldavAuthType::Basic);
+      let provider = CaldavCalendarProvider::new(config.clone());
+      let observed = provider
+        .calendar_query(
+          &mut client,
+          &url,
+          Some("2026-10-01T00:00:00Z"),
+          Some("2027-07-01T00:00:00Z"),
+        )
+        .await;
+      match expected {
+        Some(expected) => {
+          let (result, complete) = observed.unwrap();
+          assert_eq!((complete, result.events.len()), expected);
+          assert!(result.events.iter().all(|event| event.etag.as_deref() == Some("etag")));
+        }
+        None => assert!(matches!(
+          observed,
+          Err(CalendarError::ProviderRequest { status: 502, message })
+            if message == "Invalid CalDAV multistatus document."
+        )),
+      }
+      server.await.unwrap();
+    }
+  }
+
   #[test]
   fn md5_matches_rfc1321_vectors() {
     assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
