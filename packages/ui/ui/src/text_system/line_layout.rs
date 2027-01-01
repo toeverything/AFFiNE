@@ -65,7 +65,11 @@ pub struct BidiVisualRun {
 
 // These ranges have no right-to-left classes, Arabic numbers, or bidi controls.
 pub(crate) fn has_rtl_or_bidi_controls(text: &str) -> bool {
-    if text.is_ascii() {
+    if text
+        .as_bytes()
+        .iter()
+        .all(|&b| matches!(b, 0x00..=0xBF | 0xC2..=0xD5 | 0xE3..=0xED))
+    {
         return false;
     }
     text.chars().any(|c| {
@@ -2556,5 +2560,26 @@ mod tests {
         for bidi in ["\u{FB1D}", "\u{FFF9}", "\u{200F}", "العربية", "עברית"] {
             assert!(has_rtl_or_bidi_controls(bidi), "expected bidi: {bidi:?}");
         }
+    }
+
+    #[test]
+    fn has_rtl_or_bidi_controls_matches_scalar_reference_for_all_unicode_scalars() {
+        let mut buf = [0u8; 4];
+        let mut count = 0usize;
+        for ch in '\u{0}'..=char::MAX {
+            count += 1;
+            let expected = !matches!(
+                ch as u32,
+                0..0x0590 | 0x2E80..0xD800 | 0xF900..0xFB00 | 0xFE30..0xFE50 | 0xFF00..0xFFF0
+            );
+            let s = ch.encode_utf8(&mut buf);
+            assert_eq!(
+                has_rtl_or_bidi_controls(s),
+                expected,
+                "mismatch at U+{:04X}",
+                ch as u32
+            );
+        }
+        assert_eq!(count, 1_112_064);
     }
 }

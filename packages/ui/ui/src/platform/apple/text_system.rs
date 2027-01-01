@@ -636,6 +636,11 @@ impl AppleTextSystemState {
         font_runs: &[FontRun],
         base_direction: crate::BaseDirection,
     ) -> LineLayout {
+        if base_direction != crate::BaseDirection::Rtl && !crate::has_rtl_or_bidi_controls(text) {
+            let mut layout = self.layout_line_raw(text, font_size, font_runs);
+            layout.base_direction = base_direction;
+            return layout;
+        }
         if let Some(mark) = crate::bidi_direction_override_mark(text, base_direction) {
             let mark_len = mark.len_utf8();
             let mut prefixed = String::with_capacity(mark_len + text.len());
@@ -772,7 +777,8 @@ impl AppleTextSystemState {
         // Retrieve the glyphs from the shaped line, converting UTF16 offsets to UTF8 offsets.
         let (glyph_runs, run_count) = fast::line_glyph_runs(&line);
         let mut runs = <Vec<ShapedRun>>::with_capacity(run_count);
-        let mut ix_converter = StringIndexConverter::new(text);
+        let mut utf8_ix = 0usize;
+        let mut utf16_ix = 0usize;
         let mut last_fallback_font: Option<(usize, FontId, bool)> = None;
         for run_idx in 0..run_count {
             let run_ref = unsafe { fast::run_at(glyph_runs, run_idx) };
@@ -852,6 +858,9 @@ impl AppleTextSystemState {
 
             let (run_glyphs, run_positions, run_indices) =
                 unsafe { self.run_scratch.read_run(run_ref) };
+            if run_glyphs.is_empty() {
+                continue;
+            }
             let glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => {
                     run.glyphs.reserve(run_glyphs.len());
@@ -885,20 +894,46 @@ impl AppleTextSystemState {
                     }
                 }));
             } else {
-                glyphs.extend(glyph_iter.map(|((&glyph_id, position), &glyph_utf16_ix)| {
-                    let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap_or(0);
-                    if ix_converter.utf16_ix > glyph_utf16_ix {
-                        // The index converter can only seek forward, so restart from zero.
-                        ix_converter = StringIndexConverter::new(text);
+                let bytes = text.as_bytes();
+                let text_len = bytes.len();
+                let mut utf8 = utf8_ix;
+                let mut utf16 = utf16_ix;
+                for ((&glyph_id, position), &glyph_utf16_ix) in glyph_iter {
+                    let target = usize::try_from(glyph_utf16_ix).unwrap_or(0);
+                    if target != utf16 {
+                        if target < utf16 {
+                            utf8 = 0;
+                            utf16 = 0;
+                        }
+                        while utf16 < target && utf8 < text_len {
+                            let b = bytes[utf8];
+                            if (0xE0..0xF0).contains(&b) {
+                                utf8 += 3;
+                                utf16 += 1;
+                            } else if b < 0x80 {
+                                utf8 += 1;
+                                utf16 += 1;
+                            } else if b < 0xE0 {
+                                utf8 += 2;
+                                utf16 += 1;
+                            } else {
+                                utf8 += 4;
+                                utf16 += 2;
+                            }
+                        }
+                        if utf8 > text_len {
+                            utf8 = text_len;
+                        }
                     }
-                    ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
-                    ShapedGlyph {
+                    glyphs.push(ShapedGlyph {
                         id: GlyphId(glyph_id as u32),
                         position: point(position.x as f32, position.y as f32).map(px),
-                        index: ix_converter.utf8_ix,
+                        index: utf8,
                         is_emoji,
-                    }
-                }));
+                    });
+                }
+                utf8_ix = utf8;
+                utf16_ix = utf16;
             }
         }
         LineLayout {
@@ -910,50 +945,6 @@ impl AppleTextSystemState {
             len: text.len(),
             base_direction: crate::BaseDirection::Ltr,
         }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct StringIndexConverter<'a> {
-    text: &'a str,
-    /// Index in UTF-8 bytes
-    utf8_ix: usize,
-    /// Index in UTF-16 code units
-    utf16_ix: usize,
-}
-
-impl<'a> StringIndexConverter<'a> {
-    fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            utf8_ix: 0,
-            utf16_ix: 0,
-        }
-    }
-
-    fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
-        let bytes = self.text.as_bytes();
-        let len = bytes.len();
-        let mut utf8 = self.utf8_ix;
-        let mut utf16 = self.utf16_ix;
-        while utf16 < utf16_target && utf8 < len {
-            let b = bytes[utf8];
-            if b < 0x80 {
-                utf8 += 1;
-                utf16 += 1;
-            } else if b < 0xE0 {
-                utf8 += 2;
-                utf16 += 1;
-            } else if b < 0xF0 {
-                utf8 += 3;
-                utf16 += 1;
-            } else {
-                utf8 += 4;
-                utf16 += 2;
-            }
-        }
-        self.utf8_ix = utf8.min(len);
-        self.utf16_ix = utf16;
     }
 }
 
@@ -2267,6 +2258,164 @@ mod tests {
             let actual_partial = state.layout_line_raw(partial_text, font_size, &partial_runs);
             assert_layout_bit_exact("partial_single_run", &actual_partial, &expected_partial);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_coretext_layout_line_with_direction_matches_full_bidi_pipeline() -> Result<()> {
+        let ts = AppleTextSystem::new();
+        let regular_id = ts.font_id(&test_font(
+            ".SystemUIFont",
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+        ))?;
+        let font_size = px(15.0);
+        let cases: &[(&str, &str)] = &[
+            ("empty", ""),
+            ("ascii", "Hello CoreText 12345!"),
+            ("zh", "这是一段纯中文测试文本，包含全角标点！"),
+            ("mixed_zh_en", "Hello 世界 2026 测试 mixed"),
+            ("arabic", "مرحبا بالعالم 123"),
+            ("hebrew", "Hello שלום 123 world"),
+            ("bidi_isolate", "a \u{2066}hello\u{2069} b"),
+            ("empty_zero_width", "\u{200B}"),
+        ];
+        let directions = [
+            BaseDirection::Ltr,
+            BaseDirection::Rtl,
+            BaseDirection::AutoFirstStrong,
+        ];
+        let mut state = ts.0.write();
+        for &(label, text) in cases {
+            let runs = [FontRun {
+                len: text.len(),
+                font_id: regular_id,
+            }];
+            for direction in directions {
+                let actual = state.layout_line_with_direction(text, font_size, &runs, direction);
+                let mut expected = if let Some(mark) =
+                    crate::bidi_direction_override_mark(text, direction)
+                {
+                    let mark_len = mark.len_utf8();
+                    let mut prefixed = String::with_capacity(mark_len + text.len());
+                    prefixed.push(mark);
+                    prefixed.push_str(text);
+                    let mut prefixed_runs = runs.to_vec();
+                    prefixed_runs[0].len += mark_len;
+                    let mut layout =
+                        layout_line_raw_reference(&mut state, &prefixed, font_size, &prefixed_runs);
+                    crate::strip_leading_direction_mark(&mut layout, mark_len, text.len());
+                    layout
+                } else {
+                    layout_line_raw_reference(&mut state, text, font_size, &runs)
+                };
+                expected.apply_bidi_levels(text, direction);
+                assert_layout_bit_exact(&format!("{label}_{direction:?}"), &actual, &expected);
+                assert!(
+                    actual.runs.iter().all(|run| !run.glyphs.is_empty()),
+                    "{label}_{direction:?}: produced empty run"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_coretext_native_font_ids_disk_cache_does_not_match_same_hash_memory_font() -> Result<()>
+    {
+        use core_foundation::{
+            base::{CFHash, CFTypeRef},
+            string::CFStringRef,
+            url::CFURL,
+        };
+
+        use crate::platform::apple::fast::text_system::has_disk_font_url;
+
+        #[link(name = "CoreText", kind = "framework")]
+        unsafe extern "C" {
+            static kCTFontURLAttribute: CFStringRef;
+            fn CTFontCopyAttribute(font: CTFontRef, attribute: CFStringRef) -> CFTypeRef;
+        }
+
+        let ts = AppleTextSystem::new();
+        let disk_a_id = ts.font_id(&test_font(
+            "Helvetica",
+            FontWeight::NORMAL,
+            FontStyle::Normal,
+        ))?;
+        let disk_c_id = ts.font_id(&test_font("Menlo", FontWeight::NORMAL, FontStyle::Normal))?;
+        let mut state = ts.0.write();
+
+        let disk_a = state.fonts[disk_a_id.0]
+            .native_font()
+            .clone_with_font_size(14.0);
+        let disk_c = state.fonts[disk_c_id.0]
+            .native_font()
+            .clone_with_font_size(18.0);
+        assert!(has_disk_font_url(&disk_a), "disk font A must have URL");
+        assert!(has_disk_font_url(&disk_c), "disk font C must have URL");
+
+        let font_path = {
+            let url_ref =
+                unsafe { CTFontCopyAttribute(disk_a.as_concrete_TypeRef(), kCTFontURLAttribute) };
+            assert!(!url_ref.is_null(), "disk font A must expose file URL");
+            let url = unsafe { CFURL::wrap_under_create_rule(url_ref.cast()) };
+            url.to_path()
+                .ok_or_else(|| anyhow!("missing disk font A path"))?
+        };
+        let font_bytes = std::fs::read(&font_path)?;
+        state.add_fonts(vec![Cow::Owned(font_bytes)])?;
+
+        let mem_b = state
+            .memory_source
+            .all_fonts()?
+            .into_iter()
+            .filter_map(|handle| handle.load().ok())
+            .map(|font| font.native_font().clone_with_font_size(14.0))
+            .find(|ct| ct.postscript_name() == disk_a.postscript_name())
+            .ok_or_else(|| anyhow!("missing matching memory font B"))?;
+
+        assert_ne!(
+            disk_a.as_CFTypeRef() as usize,
+            mem_b.as_CFTypeRef() as usize,
+            "A and B must have distinct pointers"
+        );
+        assert_eq!(disk_a.postscript_name(), mem_b.postscript_name());
+        assert_eq!(disk_a.pt_size().to_bits(), mem_b.pt_size().to_bits());
+        assert!(
+            !has_disk_font_url(&mem_b),
+            "memory font B must not have kCTFontURLAttribute"
+        );
+        let hash_a = unsafe { CFHash(disk_a.as_CFTypeRef()) };
+        let hash_b = unsafe { CFHash(mem_b.as_CFTypeRef()) };
+        assert_eq!(
+            hash_a, hash_b,
+            "A and B must share CFHash so lookup probes the same by_hash bucket"
+        );
+
+        state.native_font_ids.clear();
+        state.native_font_ids.insert(
+            disk_a.as_CFTypeRef() as usize,
+            disk_a.clone(),
+            disk_a_id,
+            false,
+        );
+        // MRU path: A sits in last_static, B must miss.
+        assert_eq!(
+            unsafe { state.native_font_ids.lookup(mem_b.as_CFTypeRef()) },
+            None,
+            "memory font B must not match disk font A via MRU"
+        );
+
+        // Evict A from last_static by inserting distinct disk font C, leaving A in by_hash.
+        state
+            .native_font_ids
+            .insert(disk_c.as_CFTypeRef() as usize, disk_c, disk_c_id, false);
+        assert_eq!(
+            unsafe { state.native_font_ids.lookup(mem_b.as_CFTypeRef()) },
+            None,
+            "memory font B must not match disk font A via by_hash bucket"
+        );
         Ok(())
     }
 }
