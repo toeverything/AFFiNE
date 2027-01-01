@@ -389,6 +389,7 @@ impl FlowPass<'_> {
         };
         let (owned_key, previous) = match prev_entry {
             Some((owned_key, (prev_fp, body))) if prev_fp == fingerprint => {
+                self.clear_adjacent_plain_paragraph_cache();
                 self.stats.reused += 1;
                 if !incremental && body.kind == FlowKind::SurfaceRef {
                     super::mark_pass_has_surface_ref();
@@ -407,6 +408,7 @@ impl FlowPass<'_> {
                     && let Some((prev_fp, body)) = self.next.get(key)
                     && *prev_fp == fingerprint
                 {
+                    self.clear_adjacent_plain_paragraph_cache();
                     self.stats.reused += 1;
                     return body.clone();
                 }
@@ -416,6 +418,10 @@ impl FlowPass<'_> {
         self.stats.laid_out += 1;
         let previous = incremental.then_some(previous.as_deref()).flatten();
         let body = Rc::new(build(self, previous));
+        if body.kind != FlowKind::Paragraph(blocksuite_playground_doc::schema::ParagraphType::Text)
+        {
+            self.clear_adjacent_plain_paragraph_cache();
+        }
         if !incremental && body.kind == FlowKind::SurfaceRef {
             super::mark_pass_has_surface_ref();
         }

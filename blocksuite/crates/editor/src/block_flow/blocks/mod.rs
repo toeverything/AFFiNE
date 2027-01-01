@@ -17,6 +17,16 @@ use crate::{
 
 use super::*;
 
+fn is_exact_single_plain_text_delta(text: &RichText) -> bool {
+    matches!(
+        text.delta.as_slice(),
+        [y_octo::TextDeltaOp::Insert {
+            insert: y_octo::TextInsert::Text(chunk),
+            format: None,
+        }] if chunk.as_str() == text.plain.as_str()
+    )
+}
+
 fn delta_matches_plain(delta: &[y_octo::TextDeltaOp], plain: &str) -> bool {
     let mut rest = plain;
     for op in delta {
@@ -85,57 +95,157 @@ impl FlowPass<'_> {
             .unwrap_or(self.palette.text_primary);
         let width_for_text = width - pad_start;
         let prepared = self.prepare_block_text(text, &spec, ink, align);
-        let plain_utf16_len = prepared_plain_utf16_len(prepared.as_ref(), text);
-        let previous = history.and_then(|(_, body)| {
-            let body = body?;
-            let FlowTextLayout::Rich(layout) = &body.text.as_ref()?.layout else {
-                return None;
+        let (has_slot, may_publish) = self.resolved_fonts.borrow().adjacent_plain_flags();
+        let try_adjacent = self.dirty.is_none()
+            && kind == ParagraphType::Text
+            && self.direction == ui::Direction::Ltr
+            && !collapsed
+            && self.text_preedit.is_none()
+            && self.input.equation_draft.is_none()
+            && self.caption_draft.is_none()
+            && history.as_ref().is_none_or(|(_, body)| body.is_none())
+            && (has_slot || may_publish);
+        let exact_single_plain_delta = try_adjacent && is_exact_single_plain_text_delta(text);
+        let plain_utf16_len =
+            if exact_single_plain_delta && let Some((paragraph, _)) = prepared.as_ref() {
+                paragraph.index().utf16_len() as usize
+            } else {
+                prepared_plain_utf16_len(prepared.as_ref(), text)
             };
-            (layout.lines().len() >= 2).then_some((body.plain.as_str(), layout.as_ref()))
-        });
-        let layout = match (history, prepared) {
-            (Some((environment, _)), Some((paragraph, style)))
-                if style.font_family.as_ref() == FONT_SANS
-                    && !previous.is_some_and(|(old, _)| text.plain.starts_with(old)) =>
-            {
-                let previous = previous
-                    .filter(|(old, layout)| {
-                        layout.wrap_key.is_some()
-                            && layout.lines()[..layout.lines().len() - 1]
+        let block_idx = self.blocks.len();
+        let width_bits = width_for_text.to_bits();
+        let text_system = self.window.text_system();
+        let text_system_ptr = std::ptr::from_ref(text_system) as usize;
+        let font_cache_key_before = if exact_single_plain_delta {
+            Some(text_system.font_cache_key())
+        } else {
+            if has_slot {
+                self.clear_adjacent_plain_paragraph_cache();
+            }
+            None
+        };
+        let cached_layout = if has_slot
+            && let (Some(font_cache_key), Some((paragraph, style))) =
+                (font_cache_key_before, prepared.as_ref())
+            && paragraph.has_plain_span()
+            && !style.gfx_per_delta_rtl
+        {
+            self.resolved_fonts
+                .borrow_mut()
+                .take_adjacent_plain_paragraph(
+                    block_idx,
+                    &text.plain,
+                    width_bits,
+                    align,
+                    style,
+                    font_cache_key,
+                    text_system_ptr,
+                )
+        } else {
+            None
+        };
+        let (layout, shared_plain) = if let Some((cached, shared_text)) = cached_layout {
+            (FlowTextLayout::Rich(cached), Some(shared_text))
+        } else {
+            let publish_allowed = may_publish && font_cache_key_before.is_some();
+            let previous = history.and_then(|(_, body)| {
+                let body = body?;
+                let FlowTextLayout::Rich(layout) = &body.text.as_ref()?.layout else {
+                    return None;
+                };
+                (layout.lines().len() >= 2).then_some((body.plain.as_str(), layout.as_ref()))
+            });
+            let (layout, post_style) = match (history, prepared) {
+                (Some((environment, _)), Some((paragraph, style)))
+                    if style.font_family.as_ref() == FONT_SANS
+                        && !previous.is_some_and(|(old, _)| text.plain.starts_with(old)) =>
+                {
+                    let can_publish =
+                        publish_allowed && paragraph.has_plain_span() && !style.gfx_per_delta_rtl;
+                    let previous = previous
+                        .filter(|(old, layout)| {
+                            layout.wrap_key.is_some()
+                                && layout.lines()[..layout.lines().len() - 1]
+                                    .iter()
+                                    .all(|line| {
+                                        old.as_bytes()
+                                            .get((line.source_utf16.end as usize).saturating_sub(1))
+                                            == Some(&b' ')
+                                    })
+                        })
+                        .map(|(old, layout)| {
+                            let prefix = text
+                                .plain
+                                .bytes()
+                                .zip(old.bytes())
+                                .take_while(|(a, b)| a == b)
+                                .count();
+                            let suffix = text.plain.as_bytes()[prefix..]
                                 .iter()
-                                .all(|line| {
-                                    old.as_bytes()
-                                        .get((line.source_utf16.end as usize).saturating_sub(1))
-                                        == Some(&b' ')
-                                })
-                    })
-                    .map(|(old, layout)| {
-                        let prefix = text
-                            .plain
-                            .bytes()
-                            .zip(old.bytes())
-                            .take_while(|(a, b)| a == b)
-                            .count();
-                        let suffix = text.plain.as_bytes()[prefix..]
-                            .iter()
-                            .rev()
-                            .zip(old.as_bytes()[prefix..].iter().rev())
-                            .take_while(|(a, b)| a == b)
-                            .count();
-                        (layout, prefix..old.len() - suffix)
-                    });
-                let font = self.resolved_base_font(&paragraph, &style);
-                FlowTextLayout::Rich(std::sync::Arc::new(paragraph.into_layout_after_edit(
-                    self.window.text_system(),
-                    &style,
-                    width_for_text.max(1.0),
-                    (environment, &text.plain, previous),
-                    font,
-                )))
-            }
-            (_, prepared) => {
-                self.layout_block_text(prepared, &text.plain, &spec, ink, width_for_text, align)
-            }
+                                .rev()
+                                .zip(old.as_bytes()[prefix..].iter().rev())
+                                .take_while(|(a, b)| a == b)
+                                .count();
+                            (layout, prefix..old.len() - suffix)
+                        });
+                    let font = self.resolved_base_font(&paragraph, &style);
+                    let layout = FlowTextLayout::Rich(std::sync::Arc::new(
+                        paragraph.into_layout_after_edit(
+                            self.window.text_system(),
+                            &style,
+                            width_for_text.max(1.0),
+                            (environment, &text.plain, previous),
+                            font,
+                        ),
+                    ));
+                    (layout, can_publish.then_some(style))
+                }
+                (_, Some((paragraph, style))) => {
+                    let can_publish =
+                        publish_allowed && paragraph.has_plain_span() && !style.gfx_per_delta_rtl;
+                    let font = self.resolved_base_font(&paragraph, &style);
+                    let layout =
+                        FlowTextLayout::Rich(std::sync::Arc::new(paragraph.into_layout_with_font(
+                            self.window.text_system(),
+                            &style,
+                            width_for_text.max(1.0),
+                            font,
+                        )));
+                    (layout, can_publish.then_some(style))
+                }
+                (_, None) => (
+                    self.layout_block_text(None, &text.plain, &spec, ink, width_for_text, align),
+                    None,
+                ),
+            };
+            let shared_plain =
+                if let (Some(font_cache_key), Some(style), FlowTextLayout::Rich(rich)) =
+                    (font_cache_key_before, post_style.as_ref(), &layout)
+                    && rich.wrap_key.is_none()
+                    && rich.inline_decorations().is_empty()
+                    && text_system.font_cache_key() == font_cache_key
+                    && let Some(shared_text) = rich.shared_full_text(&text.plain)
+                {
+                    self.resolved_fonts
+                        .borrow_mut()
+                        .store_adjacent_plain_paragraph(
+                            block_idx.saturating_add(1),
+                            shared_text.clone(),
+                            width_bits,
+                            align,
+                            style,
+                            font_cache_key,
+                            text_system_ptr,
+                            std::sync::Arc::clone(rich),
+                        );
+                    Some(shared_text)
+                } else {
+                    if has_slot {
+                        self.clear_adjacent_plain_paragraph_cache();
+                    }
+                    None
+                };
+            (layout, shared_plain)
         };
         let height = pad_top + layout.height() + pad_bottom;
         let is_quote = kind == ParagraphType::Quote;
@@ -180,7 +290,7 @@ impl FlowPass<'_> {
             height,
             margin_top: spec.margin_top,
             margin_bottom: spec.margin_bottom,
-            plain: layout.shared_plain(&text.plain),
+            plain: shared_plain.unwrap_or_else(|| layout.shared_plain(&text.plain)),
             prims,
             text: Some(FlowText {
                 x: text_x,
@@ -406,5 +516,420 @@ impl FlowPass<'_> {
             layout,
             clip: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod adjacent_plain_tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, RichText};
+    use ui::{
+        AppContext as _, Application, Bounds, Direction, HeadlessPlatform, WindowBounds,
+        WindowOptions, point, px, size,
+    };
+
+    use super::{BlockFlow, FlowInput, FormFactor};
+    use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    #[test]
+    fn adjacent_plain_paragraphs_share_rich_layout_and_enforce_style_and_edit_guards() {
+        use std::{collections::BTreeSet, rc::Rc, sync::Arc};
+
+        use blocksuite_playground_doc::{
+            read::TextAlign as BlockAlign,
+            schema::{BlockSpec, ParagraphType},
+            session::PageDocSession,
+        };
+
+        use super::{ContainerTextStyle, EditorFontStyle, EditorTypography, FlowTextLayout};
+        use crate::rich_text::{CaretPosition, LaidOutRichParagraph, WrapAffinity};
+
+        fn plain_rich_text(text: &str) -> RichText {
+            RichText {
+                plain: text.into(),
+                delta: vec![y_octo::TextDeltaOp::Insert {
+                    insert: y_octo::TextInsert::Text(text.into()),
+                    format: None,
+                }],
+            }
+        }
+
+        fn plain_paragraph_node(id: &str, text: &str, align: Option<BlockAlign>) -> BlockNode {
+            BlockNode {
+                id: id.into(),
+                flavour: "affine:paragraph".into(),
+                version: None,
+                content: BlockContent::Paragraph {
+                    kind: ParagraphType::Text,
+                    text: plain_rich_text(text),
+                    collapsed: false,
+                    text_align: align,
+                },
+                props: BTreeMap::new(),
+                children: Vec::new(),
+            }
+        }
+
+        fn wrap_in_page(children: Vec<BlockNode>) -> PageSnapshot {
+            let note = BlockNode {
+                id: "note".into(),
+                flavour: "affine:note".into(),
+                version: None,
+                content: BlockContent::Note {
+                    display_mode: blocksuite_playground_doc::read::NoteDisplayMode::Both,
+                    xywh: String::new(),
+                    background: serde_json::Value::Null,
+                    hidden: false,
+                },
+                props: BTreeMap::new(),
+                children,
+            };
+            let root = BlockNode {
+                id: "root".into(),
+                flavour: "affine:page".into(),
+                version: None,
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                props: BTreeMap::new(),
+                children: vec![note],
+            };
+            PageSnapshot {
+                doc_id: "adjacent-share-test".into(),
+                surface_ref_registration: Default::default(),
+                root: Some(root),
+                detached: Vec::new(),
+                lookup: Default::default(),
+            }
+        }
+
+        fn rich_arc<'a>(
+            layout: &'a super::FlowLayout,
+            id: &str,
+        ) -> (&'a Rc<super::BlockBody>, &'a Arc<LaidOutRichParagraph>) {
+            let block = layout.block(id).expect("block");
+            let FlowTextLayout::Rich(arc) = &block.body.text.as_ref().expect("text").layout else {
+                panic!("{id}: expected rich layout");
+            };
+            (&block.body, arc)
+        }
+
+        fn make_input<'a>(
+            snapshot: &'a PageSnapshot,
+            titles: &'a BTreeMap<String, String>,
+            images: &'a HashMap<String, super::ImageSlot>,
+            width: f32,
+        ) -> FlowInput<'a> {
+            FlowInput {
+                typography: None,
+                snapshot,
+                width,
+                theme: PlaygroundTheme::Light,
+                page_titles: titles,
+                images,
+                pdf_previews: None,
+                doc_directory: None,
+                equation_draft: None,
+                env_rev: 0,
+                direction: Direction::Ltr,
+                locale: ui_i18n::Locale::En,
+                form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
+                utc_offset_minutes: 0,
+                utc_offset_at: None,
+            }
+        }
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+            let _ = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let titles = BTreeMap::new();
+                    let images = HashMap::new();
+
+                    // 1. Adjacent identical A / A / B, equal-length distinct text, and different align.
+                    let snapshot = wrap_in_page(vec![
+                        plain_paragraph_node("a0", "Shared plain line", None),
+                        plain_paragraph_node("a1", "Shared plain line", None),
+                        plain_paragraph_node("b0", "Other plain text!", None),
+                        plain_paragraph_node("eq0", "alpha-1", None),
+                        plain_paragraph_node("eq1", "beta--2", None),
+                        plain_paragraph_node("al0", "Aligned line", Some(BlockAlign::Left)),
+                        plain_paragraph_node("al1", "Aligned line", Some(BlockAlign::Center)),
+                    ]);
+                    let mut flow = BlockFlow::new();
+                    let layout =
+                        flow.layout(&make_input(&snapshot, &titles, &images, 600.0), window);
+                    let (body_a0, arc_a0) = rich_arc(&layout, "a0");
+                    let (body_a1, arc_a1) = rich_arc(&layout, "a1");
+                    let (_, arc_b0) = rich_arc(&layout, "b0");
+                    assert!(Arc::ptr_eq(arc_a0, arc_a1), "adjacent identical must share");
+                    assert!(
+                        !Rc::ptr_eq(body_a0, body_a1),
+                        "BlockBody Rc must stay distinct per block"
+                    );
+                    assert!(
+                        !Arc::ptr_eq(arc_a1, arc_b0),
+                        "different text must not share"
+                    );
+                    let (_, arc_eq0) = rich_arc(&layout, "eq0");
+                    let (_, arc_eq1) = rich_arc(&layout, "eq1");
+                    assert!(
+                        !Arc::ptr_eq(arc_eq0, arc_eq1),
+                        "equal-length different text must not share"
+                    );
+                    let (_, arc_al0) = rich_arc(&layout, "al0");
+                    let (_, arc_al1) = rich_arc(&layout, "al1");
+                    assert!(
+                        !Arc::ptr_eq(arc_al0, arc_al1),
+                        "different alignment must not share"
+                    );
+
+                    // 2. Same text with width, color, font family, and font_generation changes.
+                    let empty_snap = wrap_in_page(Vec::new());
+                    let sample = plain_rich_text("Guard check line");
+                    let run_pair = |mutate: &dyn Fn(&mut super::FlowPass<'_>, &mut f32)| -> bool {
+                        let mut pair_flow = BlockFlow::new();
+                        let inp = make_input(&empty_snap, &titles, &images, 600.0);
+                        pair_flow.with_pass(
+                            &inp,
+                            window,
+                            None,
+                            (0, BTreeSet::new()),
+                            None,
+                            |pass, _| {
+                                let first = Rc::new(pass.paragraph_body(
+                                    ParagraphType::Text,
+                                    &sample,
+                                    false,
+                                    600.0,
+                                    BlockAlign::Left,
+                                ));
+                                let FlowTextLayout::Rich(arc0) =
+                                    &first.text.as_ref().expect("text").layout
+                                else {
+                                    panic!("expected rich");
+                                };
+                                let arc0 = Arc::clone(arc0);
+                                pass.blocks.push(super::FlowBlock {
+                                    block_id: "p0".into(),
+                                    is_title_block: false,
+                                    x: 0.0,
+                                    y: 0.0,
+                                    has_gutter_chevron: false,
+                                    args: super::BodyArgs {
+                                        width: 600.0,
+                                        list_depth: 0,
+                                        align: BlockAlign::Left,
+                                    },
+                                    body: first,
+                                });
+                                let mut width2 = 600.0;
+                                mutate(pass, &mut width2);
+                                let second = pass.paragraph_body(
+                                    ParagraphType::Text,
+                                    &sample,
+                                    false,
+                                    width2,
+                                    BlockAlign::Left,
+                                );
+                                let FlowTextLayout::Rich(arc1) =
+                                    &second.text.as_ref().expect("text").layout
+                                else {
+                                    panic!("expected rich");
+                                };
+                                Arc::ptr_eq(&arc0, arc1)
+                            },
+                        )
+                    };
+                    assert!(run_pair(&|_, _| {}), "control pair must share");
+                    assert!(!run_pair(&|_, w| *w = 520.0), "width change must not share");
+                    assert!(
+                        !run_pair(&|pass, _| {
+                            pass.text_color_override = Some(ui::rgba(0x1122_33ff).into());
+                        }),
+                        "color change must not share"
+                    );
+                    assert!(
+                        !run_pair(&|pass, _| {
+                            pass.window
+                                .text_system()
+                                .add_fonts(Vec::new())
+                                .expect("bump");
+                        }),
+                        "font generation change must not share"
+                    );
+
+                    // Font family change must not share.
+                    let mut font_flow = BlockFlow::new();
+                    let inp_sans = make_input(&empty_snap, &titles, &images, 600.0);
+                    let shared_across_font = font_flow.with_pass(
+                        &inp_sans,
+                        window,
+                        None,
+                        (0, BTreeSet::new()),
+                        None,
+                        |pass, _| {
+                            let first = Rc::new(pass.paragraph_body(
+                                ParagraphType::Text,
+                                &sample,
+                                false,
+                                600.0,
+                                BlockAlign::Left,
+                            ));
+                            pass.blocks.push(super::FlowBlock {
+                                block_id: "p0".into(),
+                                is_title_block: false,
+                                x: 0.0,
+                                y: 0.0,
+                                has_gutter_chevron: false,
+                                args: super::BodyArgs {
+                                    width: 600.0,
+                                    list_depth: 0,
+                                    align: BlockAlign::Left,
+                                },
+                                body: first,
+                            });
+                            let spec = super::paragraph_spec(ParagraphType::Text);
+                            let (_, mut style) = pass
+                                .prepare_block_text(
+                                    &sample,
+                                    &spec,
+                                    pass.palette.text_primary,
+                                    BlockAlign::Left,
+                                )
+                                .expect("prepared");
+                            let ts = pass.window.text_system();
+                            let font_key = ts.font_cache_key();
+                            let ts_ptr = std::ptr::from_ref(ts) as usize;
+                            style.font_family = EditorFontStyle::Serif.family().into();
+                            pass.resolved_fonts
+                                .borrow_mut()
+                                .take_adjacent_plain_paragraph(
+                                    1,
+                                    &sample.plain,
+                                    600.0f32.to_bits(),
+                                    BlockAlign::Left,
+                                    &style,
+                                    font_key,
+                                    ts_ptr,
+                                )
+                                .is_some()
+                        },
+                    );
+                    assert!(!shared_across_font, "font family change must not share");
+                    let _ = (ContainerTextStyle::default(), EditorTypography::default());
+
+                    // 3. Edit middle shared paragraph + undo preserves caret geometry and layout.
+                    let mut doc = PageDocSession::new("edit-undo-share", 1).expect("doc");
+                    doc.add_block(
+                        "page",
+                        BlockSpec::Page {
+                            title: "Doc".into(),
+                        },
+                        None,
+                        None,
+                        0,
+                    )
+                    .expect("page");
+                    doc.add_block(
+                        "note",
+                        BlockSpec::Note { xywh: None },
+                        Some("page"),
+                        None,
+                        0,
+                    )
+                    .expect("note");
+                    for id in ["p0", "p1", "p2"] {
+                        doc.add_block(
+                            id,
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "Shared line".into(),
+                            },
+                            Some("note"),
+                            None,
+                            0,
+                        )
+                        .expect("paragraph");
+                    }
+                    doc.stop_capturing().expect("stop_capturing");
+                    let snap0 = doc.read_page_snapshot().expect("snap0");
+                    let mut edit_flow = BlockFlow::new();
+                    let mut layout0 =
+                        edit_flow.layout(&make_input(&snap0, &titles, &images, 600.0), window);
+                    let (_, s0) = rich_arc(&layout0, "p0");
+                    let (_, s1) = rich_arc(&layout0, "p1");
+                    let (_, s2) = rich_arc(&layout0, "p2");
+                    assert!(Arc::ptr_eq(s0, s1) && Arc::ptr_eq(s1, s2));
+
+                    doc.splice_editable_text("p1", &[(6..6, " mid")], 1000)
+                        .expect("splice");
+                    doc.stop_capturing().expect("stop_capturing");
+                    let snap1 = doc.read_page_snapshot().expect("snap1");
+                    let dirty = BTreeSet::from(["p1".to_string()]);
+                    let inp1 = make_input(&snap1, &titles, &images, 600.0);
+                    edit_flow
+                        .relayout_in_place(&mut layout0, &inp1, window, &dirty, true, None)
+                        .expect("in-place relayout");
+                    let (_, e0) = rich_arc(&layout0, "p0");
+                    let (_, e1) = rich_arc(&layout0, "p1");
+                    let (_, e2) = rich_arc(&layout0, "p2");
+                    assert!(Arc::ptr_eq(e0, e2));
+                    assert!(!Arc::ptr_eq(e0, e1));
+                    assert_eq!(
+                        layout0.block("p1").expect("p1").body.plain.as_str(),
+                        "Shared mid line"
+                    );
+
+                    let cold1 = BlockFlow::new().layout(&inp1, window);
+                    let (_, cold_e1) = rich_arc(&cold1, "p1");
+                    let pos = CaretPosition {
+                        utf16_offset: 10,
+                        affinity: WrapAffinity::Downstream,
+                    };
+                    assert_eq!(e1.caret_line_and_x(pos), cold_e1.caret_line_and_x(pos));
+
+                    assert!(doc.undo().expect("undo").is_some());
+                    let snap2 = doc.read_page_snapshot().expect("snap2");
+                    let inp2 = make_input(&snap2, &titles, &images, 600.0);
+                    edit_flow
+                        .relayout_in_place(&mut layout0, &inp2, window, &dirty, true, None)
+                        .expect("undo in-place relayout");
+                    assert_eq!(
+                        layout0.block("p1").expect("p1").body.plain.as_str(),
+                        "Shared line"
+                    );
+                    let cold2 = BlockFlow::new().layout(&inp2, window);
+                    for id in ["p0", "p1", "p2"] {
+                        let (_, got) = rich_arc(&layout0, id);
+                        let (_, want) = rich_arc(&cold2, id);
+                        let caret_pos = CaretPosition {
+                            utf16_offset: 6,
+                            affinity: WrapAffinity::Downstream,
+                        };
+                        assert_eq!(
+                            got.caret_line_and_x(caret_pos),
+                            want.caret_line_and_x(caret_pos)
+                        );
+                        assert_eq!(
+                            layout0.block(id).expect("b").rect(),
+                            cold2.block(id).expect("b").rect()
+                        );
+                    }
+                    cx.new(|_| ui::Empty)
+                },
+            );
+        });
+        drop(app);
     }
 }

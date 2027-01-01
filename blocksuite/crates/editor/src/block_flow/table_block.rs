@@ -27,13 +27,171 @@ use super::{
 type BaseFontKey = (ui::SharedString, u32, ui::FontStyle);
 type BaseFontEntry = (BaseFontKey, ui::ResolvedFont);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HslaBits(u32, u32, u32, u32);
+
+impl HslaBits {
+    fn from_hsla(c: Hsla) -> Self {
+        Self(c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlainParagraphStyleBits {
+    theme: crate::theme::PlaygroundTheme,
+    align: (TextAlign, BlockAlign),
+    metrics: (u32, u32, bool, u32, Option<u32>, u32),
+    colors: (HslaBits, HslaBits, u32, u32),
+    env: (u32, u32, (u64, usize), usize),
+}
+
+impl PlainParagraphStyleBits {
+    #[inline]
+    fn from_style(
+        s: &RichParagraphStyle,
+        width: u32,
+        block_align: BlockAlign,
+        font_cache_key: (u64, usize),
+        text_system_ptr: usize,
+    ) -> Self {
+        Self {
+            theme: s.theme,
+            align: (s.align, block_align),
+            metrics: (
+                s.font_size.to_bits(),
+                s.base_weight.0.to_bits(),
+                s.base_italic,
+                s.line_height.to_bits(),
+                s.baseline_offset.map(f32::to_bits),
+                s.letter_spacing.to_bits(),
+            ),
+            colors: (
+                HslaBits::from_hsla(s.text_color),
+                HslaBits::from_hsla(s.code_border),
+                s.code_border_width.to_bits(),
+                s.code_radius.to_bits(),
+            ),
+            env: (s.dpr.to_bits(), width, font_cache_key, text_system_ptr),
+        }
+    }
+}
+
+struct AdjacentPlainParagraph {
+    next_block_idx: usize,
+    text: ui::SharedString,
+    font_family: ui::SharedString,
+    bits: PlainParagraphStyleBits,
+    layout: Arc<crate::rich_text::LaidOutRichParagraph>,
+}
+
+impl AdjacentPlainParagraph {
+    #[inline]
+    fn matches_style(&self, bits: PlainParagraphStyleBits, family: &ui::SharedString) -> bool {
+        self.bits == bits
+            && (std::ptr::eq(self.font_family.as_str(), family.as_str())
+                || self.font_family == *family)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PassTextCache {
     fonts: [Option<BaseFontEntry>; 6],
     text_template: Option<(RichParagraphStyle, bool)>,
+    adjacent_plain_paragraph: Option<AdjacentPlainParagraph>,
+    suppress_adjacent_plain_publish: bool,
 }
 
 impl PassTextCache {
+    #[inline]
+    pub(super) fn adjacent_plain_flags(&self) -> (bool, bool) {
+        (
+            self.adjacent_plain_paragraph.is_some(),
+            !self.suppress_adjacent_plain_publish,
+        )
+    }
+
+    #[inline]
+    pub(super) fn set_adjacent_plain_publish_hint(&mut self, may_publish: bool) {
+        self.suppress_adjacent_plain_publish = !may_publish;
+    }
+
+    #[inline]
+    pub(super) fn clear_adjacent_plain_paragraph(&mut self) {
+        if self.adjacent_plain_paragraph.is_some() {
+            self.adjacent_plain_paragraph = None;
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn take_adjacent_plain_paragraph(
+        &mut self,
+        block_idx: usize,
+        plain: &str,
+        width_bits: u32,
+        block_align: BlockAlign,
+        style: &RichParagraphStyle,
+        font_cache_key: (u64, usize),
+        text_system_ptr: usize,
+    ) -> Option<(
+        Arc<crate::rich_text::LaidOutRichParagraph>,
+        ui::SharedString,
+    )> {
+        let slot = self.adjacent_plain_paragraph.as_mut()?;
+        if slot.next_block_idx != block_idx || slot.text.as_str() != plain {
+            return None;
+        }
+        let bits = PlainParagraphStyleBits::from_style(
+            style,
+            width_bits,
+            block_align,
+            font_cache_key,
+            text_system_ptr,
+        );
+        if slot.matches_style(bits, &style.font_family) {
+            slot.next_block_idx = block_idx.saturating_add(1);
+            return Some((Arc::clone(&slot.layout), slot.text.clone()));
+        }
+        None
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn store_adjacent_plain_paragraph(
+        &mut self,
+        next_block_idx: usize,
+        text: ui::SharedString,
+        width_bits: u32,
+        block_align: BlockAlign,
+        style: &RichParagraphStyle,
+        font_cache_key: (u64, usize),
+        text_system_ptr: usize,
+        layout: Arc<crate::rich_text::LaidOutRichParagraph>,
+    ) {
+        let bits = PlainParagraphStyleBits::from_style(
+            style,
+            width_bits,
+            block_align,
+            font_cache_key,
+            text_system_ptr,
+        );
+        if let Some(slot) = self.adjacent_plain_paragraph.as_mut()
+            && slot.matches_style(bits, &style.font_family)
+        {
+            slot.next_block_idx = next_block_idx;
+            slot.text = text;
+            slot.layout = layout;
+            return;
+        }
+        self.adjacent_plain_paragraph = Some(AdjacentPlainParagraph {
+            next_block_idx,
+            text,
+            font_family: style.font_family.clone(),
+            bits,
+            layout,
+        });
+    }
+
     fn style_template(
         &mut self,
         input: &super::FlowInput<'_>,
@@ -146,6 +304,13 @@ fn resolve_table_bg(raw: Option<&str>, theme: crate::theme::PlaygroundTheme) -> 
 }
 
 impl FlowPass<'_> {
+    #[inline]
+    pub(super) fn clear_adjacent_plain_paragraph_cache(&self) {
+        self.resolved_fonts
+            .borrow_mut()
+            .clear_adjacent_plain_paragraph();
+    }
+
     pub(super) fn prepare_block_text<'a>(
         &self,
         text: &'a RichText,
@@ -281,6 +446,7 @@ impl FlowPass<'_> {
         width: f32,
         is_focused: bool,
     ) -> BlockBody {
+        self.clear_adjacent_plain_paragraph_cache();
         let axis = crate::database::InlineAxis::new(self.direction, width);
         let ordered_cols = axis.order_indices(data.columns.len());
         let spec = self
