@@ -656,9 +656,7 @@ impl MetalRenderer {
         texture: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        if self.path_intermediate_texture.is_none() {
-            self.update_path_intermediate_textures(viewport_size)?;
-        }
+        self.update_path_intermediate_textures(viewport_size)?;
         let mut writer = InstanceBufferWriter::new(
             &self.device,
             &self.instance_buffer_pool,
@@ -1786,5 +1784,91 @@ impl crate::PlatformHeadlessRenderer for MetalHeadlessRenderer {
 
     fn sprite_atlas(&self) -> Arc<dyn crate::PlatformAtlas> {
         self.renderer.sprite_atlas().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_render_target(
+        device: &ProtocolObject<dyn MTLDevice>,
+        size: Size<DevicePixels>,
+    ) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        let descriptor = MTLTextureDescriptor::new();
+        unsafe {
+            descriptor.setWidth(size.width.0 as usize);
+            descriptor.setHeight(size.height.0 as usize);
+        }
+        descriptor.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        descriptor.setStorageMode(MTLStorageMode::Private);
+        descriptor.setUsage(MTLTextureUsage::RenderTarget);
+        device
+            .newTextureWithDescriptor(&descriptor)
+            .expect("allocate test render target")
+    }
+
+    #[test]
+    fn render_frame_resizes_path_intermediate_texture_when_viewport_changes() {
+        let mut headless = MetalHeadlessRenderer::new().expect("create headless metal renderer");
+        let renderer = headless.renderer_mut();
+        let scene = Scene::default();
+
+        let size_a = Size {
+            width: DevicePixels(64),
+            height: DevicePixels(64),
+        };
+        let target_a = make_render_target(&renderer.device, size_a);
+        let cmd_a = renderer
+            .render_frame(&scene, &target_a, size_a)
+            .expect("render initial frame");
+        cmd_a.commit();
+        cmd_a.waitUntilCompleted();
+
+        let tex_a = renderer
+            .path_intermediate_texture
+            .as_ref()
+            .expect("path intermediate texture allocated for initial frame");
+        assert_eq!((tex_a.width(), tex_a.height()), (64, 64));
+        if renderer.path_sample_count > 1 {
+            let msaa_a = renderer
+                .path_intermediate_msaa_texture
+                .as_ref()
+                .expect("path intermediate MSAA texture allocated for initial frame");
+            assert_eq!((msaa_a.width(), msaa_a.height()), (64, 64));
+        }
+
+        let size_b = Size {
+            width: DevicePixels(128),
+            height: DevicePixels(96),
+        };
+        let target_b = make_render_target(&renderer.device, size_b);
+        let cmd_b = renderer
+            .render_frame(&scene, &target_b, size_b)
+            .expect("render resized frame");
+        cmd_b.commit();
+        cmd_b.waitUntilCompleted();
+
+        let tex_b = renderer
+            .path_intermediate_texture
+            .as_ref()
+            .expect("path intermediate texture updated for resized frame");
+        assert_eq!((tex_b.width(), tex_b.height()), (128, 96));
+        if renderer.path_sample_count > 1 {
+            let msaa_b = renderer
+                .path_intermediate_msaa_texture
+                .as_ref()
+                .expect("path intermediate MSAA texture updated for resized frame");
+            assert_eq!((msaa_b.width(), msaa_b.height()), (128, 96));
+        }
+
+        renderer
+            .update_path_intermediate_textures(Size {
+                width: DevicePixels(0),
+                height: DevicePixels(0),
+            })
+            .expect("clear path intermediate textures on zero viewport");
+        assert!(renderer.path_intermediate_texture.is_none());
+        assert!(renderer.path_intermediate_msaa_texture.is_none());
     }
 }

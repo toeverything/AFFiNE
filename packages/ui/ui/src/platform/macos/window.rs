@@ -3662,6 +3662,22 @@ extern "C" fn unmark_text(this: &AnyObject, _: Sel) {
     with_input_handler(this, |input_handler| input_handler.unmark_text());
 }
 
+unsafe fn resolve_and_write_actual_range(
+    actual_range: *mut NSRange,
+    proposed: Range<usize>,
+    adjusted: Option<Range<usize>>,
+) {
+    if !actual_range.is_null() {
+        unsafe { actual_range.write(NSRange::from(adjusted.unwrap_or(proposed))) };
+    }
+}
+
+unsafe fn autoreleased_attributed_string(text: &str) -> *mut AnyObject {
+    let string: *mut AnyObject = unsafe { msg_send![class!(NSAttributedString), alloc] };
+    let string: *mut AnyObject = unsafe { msg_send![string, initWithString: ns_string(text)] };
+    unsafe { msg_send![string, autorelease] }
+}
+
 extern "C" fn attributed_substring_for_proposed_range(
     this: &AnyObject,
     _: Sel,
@@ -3676,17 +3692,8 @@ extern "C" fn attributed_substring_for_proposed_range(
         let mut adjusted: Option<Range<usize>> = None;
 
         let selected_text = input_handler.text_for_range(range.clone(), &mut adjusted)?;
-        if let Some(adjusted) = adjusted
-            && adjusted != range
-        {
-            unsafe { actual_range.write(NSRange::from(adjusted)) };
-        }
-        unsafe {
-            let string: *mut AnyObject = msg_send![class!(NSAttributedString), alloc];
-            let string: *mut AnyObject =
-                msg_send![string, initWithString: ns_string(&selected_text)];
-            Some(string)
-        }
+        unsafe { resolve_and_write_actual_range(actual_range, range, adjusted) };
+        unsafe { Some(autoreleased_attributed_string(&selected_text)) }
     })
     .flatten()
     .unwrap_or(ptr::null_mut::<AnyObject>())
@@ -3834,8 +3841,31 @@ extern "C" fn perform_drag_operation(
     send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
 }
 
-fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPaths> {
+unsafe fn cstr_ptr_to_path_buf(ptr: *const std::ffi::c_char) -> Option<PathBuf> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(PathBuf::from(
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
+
+unsafe fn collect_external_paths<I>(ptrs: I) -> Option<ExternalPaths>
+where
+    I: IntoIterator<Item = *const std::ffi::c_char>,
+{
     let mut paths = SmallVec::new();
+    for ptr in ptrs {
+        if let Some(path) = unsafe { cstr_ptr_to_path_buf(ptr) } {
+            paths.push(path);
+        }
+    }
+    (!paths.is_empty()).then_some(ExternalPaths(paths))
+}
+
+fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPaths> {
     let pasteboard: *mut AnyObject = unsafe { msg_send![dragging_info, draggingPasteboard] };
     if pasteboard.is_null() {
         return None;
@@ -3847,14 +3877,7 @@ fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPa
     let filenames: *mut NSArray<NSString> =
         unsafe { msg_send![pasteboard, propertyListForType: NSFilenamesPboardType] };
     let filenames = unsafe { filenames.as_ref() }?;
-    for file in filenames {
-        let path = unsafe {
-            let f = file.UTF8String();
-            CStr::from_ptr(f).to_string_lossy().into_owned()
-        };
-        paths.push(PathBuf::from(path))
-    }
-    Some(ExternalPaths(paths))
+    unsafe { collect_external_paths(filenames.into_iter().map(|file| file.UTF8String())) }
 }
 
 extern "C" fn conclude_drag_operation(this: &AnyObject, _: Sel, _: *mut AnyObject) {
@@ -4289,5 +4312,71 @@ mod tests {
         let lock = state.lock();
         dispatch_event_callback(&state, lock, |s| &mut s.event_callback, down);
         assert!(state.lock().event_callback.is_none());
+    }
+
+    #[test]
+    fn resolve_and_write_actual_range_handles_all_cases() {
+        let cases = [
+            ("adjusted_differs", 1..5, Some(2..7), 2..7),
+            ("adjusted_equals_proposed", 1..5, Some(1..5), 1..5),
+            ("adjusted_none", 1..5, None, 1..5),
+        ];
+        for (label, proposed, adjusted, expected) in cases {
+            let mut out = NSRange::invalid();
+            unsafe {
+                resolve_and_write_actual_range(&mut out, proposed, adjusted);
+            }
+            assert_eq!(out.to_range(), Some(expected), "case={label}");
+        }
+
+        unsafe {
+            resolve_and_write_actual_range(ptr::null_mut(), 1..5, Some(2..7));
+            resolve_and_write_actual_range(ptr::null_mut(), 1..5, None);
+        }
+    }
+
+    #[test]
+    fn autoreleased_attributed_string_releases_when_pool_drains() {
+        let weak = autoreleasepool(|_| {
+            let raw = unsafe { autoreleased_attributed_string("ime-range-test") };
+            assert!(!raw.is_null());
+            let retained = unsafe { Retained::<AnyObject>::retain(raw) }.expect("retained");
+            let weak = objc2::rc::Weak::from_retained(&retained);
+            drop(retained);
+            weak
+        });
+        assert!(
+            weak.load().is_none(),
+            "autoreleased NSAttributedString must deallocate when autoreleasepool drains"
+        );
+    }
+
+    #[test]
+    fn collect_external_paths_skips_null_and_returns_none_when_empty() {
+        assert_eq!(unsafe { cstr_ptr_to_path_buf(ptr::null()) }, None);
+        assert_eq!(
+            unsafe { collect_external_paths([ptr::null(), ptr::null()]) },
+            None
+        );
+        assert_eq!(unsafe { collect_external_paths(std::iter::empty()) }, None);
+
+        let valid = std::ffi::CString::new("/tmp/sample.txt").expect("valid cstring");
+        let non_utf8 = b"/tmp/\xff.bin\0";
+        let collected = unsafe {
+            collect_external_paths([
+                ptr::null(),
+                valid.as_ptr(),
+                non_utf8.as_ptr().cast(),
+                ptr::null(),
+            ])
+        }
+        .expect("non-empty external paths");
+        assert_eq!(
+            collected.paths(),
+            &[
+                PathBuf::from("/tmp/sample.txt"),
+                PathBuf::from("/tmp/\u{FFFD}.bin"),
+            ]
+        );
     }
 }

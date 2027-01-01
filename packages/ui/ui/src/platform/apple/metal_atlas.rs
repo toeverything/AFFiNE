@@ -196,6 +196,17 @@ impl MetalAtlasTextures {
             width: DevicePixels(16384),
             height: DevicePixels(16384),
         };
+        ensure!(
+            min_size.width.0 > 0
+                && min_size.height.0 > 0
+                && min_size.width <= MAX_ATLAS_SIZE.width
+                && min_size.height <= MAX_ATLAS_SIZE.height,
+            "atlas tile size {}x{} exceeds supported bounds 1..={}x1..={}",
+            min_size.width.0,
+            min_size.height.0,
+            MAX_ATLAS_SIZE.width.0,
+            MAX_ATLAS_SIZE.height.0,
+        );
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
         let texture_descriptor = MTLTextureDescriptor::new();
         // SAFETY: Both dimensions are clamped to the existing 1024..=16384 atlas size limits.
@@ -416,5 +427,89 @@ fn point_from_etagere(value: etagere::Point) -> Point<DevicePixels> {
     Point {
         x: DevicePixels::from(value.x),
         y: DevicePixels::from(value.y),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AtlasKey, DevicePixels, Size};
+    use objc2_metal::MTLCreateSystemDefaultDevice;
+
+    #[test]
+    fn oversized_or_empty_tile_rejects_before_allocating_texture_slot() {
+        let device = MTLCreateSystemDefaultDevice().expect("system default Metal device");
+        let atlas = MetalAtlas::new(device, true);
+
+        {
+            let mut state = atlas.0.lock();
+            for (kind, size) in [
+                (
+                    AtlasTextureKind::Monochrome,
+                    Size {
+                        width: DevicePixels(16385),
+                        height: DevicePixels(16),
+                    },
+                ),
+                (
+                    AtlasTextureKind::Polychrome,
+                    Size {
+                        width: DevicePixels(16385),
+                        height: DevicePixels(16),
+                    },
+                ),
+                (
+                    AtlasTextureKind::Monochrome,
+                    Size {
+                        width: DevicePixels(0),
+                        height: DevicePixels(16),
+                    },
+                ),
+                (
+                    AtlasTextureKind::Polychrome,
+                    Size {
+                        width: DevicePixels(16),
+                        height: DevicePixels(-1),
+                    },
+                ),
+            ] {
+                assert!(
+                    state.backend.allocate(size, kind).is_err(),
+                    "expected allocate error for {kind:?} size {size:?}"
+                );
+            }
+            assert!(
+                state.backend.monochrome_textures.textures.is_empty(),
+                "monochrome atlas must not leak texture slots on rejected tile"
+            );
+            assert!(
+                state.backend.polychrome_textures.textures.is_empty(),
+                "polychrome atlas must not leak texture slots on rejected tile"
+            );
+        }
+
+        let oversized = Size {
+            width: DevicePixels(16385),
+            height: DevicePixels(16),
+        };
+        let bytes = vec![0u8; 16385 * 16 * 4];
+        let key = AtlasKey::from(crate::RenderImageParams {
+            image_id: crate::ImageId(1),
+            frame_index: 0,
+        });
+        let result = atlas.get_or_insert_with(key, &mut || {
+            Ok(Some((oversized, Cow::Borrowed(bytes.as_slice()))))
+        });
+        assert!(result.is_err(), "oversized polychrome tile must return Err");
+        assert!(
+            atlas
+                .0
+                .lock()
+                .backend
+                .polychrome_textures
+                .textures
+                .is_empty(),
+            "get_or_insert_with must not leak a texture slot on oversized tile"
+        );
     }
 }
