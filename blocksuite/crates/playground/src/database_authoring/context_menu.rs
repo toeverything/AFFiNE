@@ -51,6 +51,9 @@ impl PlaygroundView {
         else {
             return false;
         };
+        if self.is_database_block_write_readonly(&block_id) {
+            return false;
+        }
         self.finish_inline_targets(InlineTargetEnd::CommitPreedit, Some(window), Some(cx));
         self.clear_body_selection(window, cx);
         self.dismiss_all_database_authoring(Some(&block_id), cx);

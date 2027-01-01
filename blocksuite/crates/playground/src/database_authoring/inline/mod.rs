@@ -102,14 +102,20 @@ impl PlaygroundView {
                 return Some(block_id.clone());
             }
         }
-        if self.is_database_write_readonly() {
-            return None;
-        }
-        if let Some(session) = &self.database_input {
+        if let Some(session) = &self.database_input
+            && (session.target.is_inline_search()
+                || !self.is_database_block_write_readonly(session.target.block_id()))
+        {
             return Some(session.target.block_id().to_string());
         }
         for (block_id, st) in self.flow.database_state.states() {
             let a = &st.authoring;
+            if a.search_open {
+                return Some(block_id.clone());
+            }
+            if self.is_database_block_write_readonly(block_id) {
+                continue;
+            }
             if a.title_editing
                 || a.database_menu.is_some()
                 || a.view_menu.is_some()
@@ -119,7 +125,6 @@ impl PlaygroundView {
                 || a.calc_menu.is_some()
                 || a.active_cell.is_some()
                 || a.toolbar_panel.is_some()
-                || a.search_open
             {
                 return Some(block_id.clone());
             }
@@ -127,18 +132,19 @@ impl PlaygroundView {
         self.flow
             .database_state
             .states()
-            .find(|(id, _)| self.flow.database_state.has_table_focus(id))
+            .find(|(id, _)| {
+                !self.is_database_block_write_readonly(id)
+                    && self.flow.database_state.has_table_focus(id)
+            })
             .map(|(id, _)| id.clone())
     }
 
     pub(super) fn desired_database_inline_target(
         &self,
     ) -> Option<(DatabaseInlineTarget, String, bool)> {
-        if self.is_database_write_readonly() {
-            return None;
-        }
         if let Some(sheet) = &self.database_record_sheet
             && sheet.title_editing
+            && !self.is_database_block_write_readonly(&sheet.block_id)
         {
             let title = self
                 .database_data(&sheet.block_id)
@@ -158,6 +164,19 @@ impl PlaygroundView {
         }
         for (block_id, st) in self.flow.database_state.states() {
             let a = &st.authoring;
+            if self.is_database_block_write_readonly(block_id) {
+                if a.search_open {
+                    return Some((
+                        DatabaseInlineTarget::ViewField {
+                            block_id: block_id.clone(),
+                            field: ViewTextField::Search,
+                        },
+                        st.search_query.clone(),
+                        false,
+                    ));
+                }
+                continue;
+            }
             if a.title_editing {
                 let title = self.database_data(block_id)?.title.plain.clone();
                 return Some((

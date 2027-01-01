@@ -149,7 +149,21 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
+        if spec.id.is_empty() {
+            return Err(DocError::InvalidState(
+                "database column id cannot be empty".into(),
+            ));
+        }
         let columns = read_database_columns(self, block_id)?;
+        if columns
+            .as_deref()
+            .is_some_and(|cols| cols.iter().any(|c| c.id == spec.id))
+        {
+            return Err(DocError::InvalidState(format!(
+                "database column id `{}` already exists",
+                spec.id
+            )));
+        }
         let existing_row_ids = match columns {
             Some(_) if spec.column_type == "multi-select" => live_database_row_ids(self, block_id)?,
             _ => Vec::new(),

@@ -106,7 +106,7 @@ impl PlaygroundView {
                 && !cmd
                 && !m.alt
                 && !m.control
-                && !self.is_database_write_readonly()
+                && !self.is_database_block_write_readonly(&block_id)
                 && self.is_database_table_view(&block_id)
                 && database::open_focused_row_menu(&mut self.flow.database_state, &block_id)
             {
@@ -381,6 +381,9 @@ impl PlaygroundView {
         key: DatabaseAuthoringKey,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.is_database_block_write_readonly(block_id) {
+            return false;
+        }
         let snap = self.snapshot.clone();
         let Some(db_data) = snap.as_deref().and_then(|s| snapshot_database(s, block_id)) else {
             return false;
@@ -476,7 +479,7 @@ impl PlaygroundView {
         let Some(db_data) = snap.as_deref().and_then(|s| snapshot_database(s, block_id)) else {
             return false;
         };
-        self.flow.database_state.write_readonly = self.is_database_write_readonly();
+        self.flow.database_state.write_readonly = self.is_database_block_write_readonly(block_id);
         let kanban_hits = (self
             .flow
             .database_state

@@ -33,9 +33,15 @@ impl PlaygroundView {
         cx.notify();
     }
 
+    pub(crate) fn is_table_block_readonly(&self, block_id: &str) -> bool {
+        self.active_mode_readonly() || self.is_block_locked_in_subtree(block_id)
+    }
+
     pub(crate) fn table_is_readonly(&self) -> bool {
-        (self.mode == crate::PlaygroundMode::Page && self.page_readonly)
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
+        self.table_cell.as_ref().map_or_else(
+            || self.active_mode_readonly(),
+            |cell| self.is_table_block_readonly(&cell.block_id),
+        )
     }
 
     fn unwrap_table_op(
@@ -118,7 +124,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut ui::Context<Self>,
     ) -> bool {
-        if self.table_is_readonly() {
+        if self.is_table_block_readonly(block_id) {
             return false;
         }
         let now_ms = self.now_ms(cx) as u64;

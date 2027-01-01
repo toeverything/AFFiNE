@@ -280,6 +280,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_editor_write_blocked() {
+            return;
+        }
         if let Some(result) = self.paste_body_clipboard_image(item, w, cx) {
             if let Err(err) = result {
                 eprintln!("clipboard image paste: {err}");
@@ -325,6 +328,9 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
+        if self.is_editor_write_blocked() {
+            return Ok(false);
+        }
         let Some(sel) = self.editor.selection.clone() else {
             return Ok(false);
         };

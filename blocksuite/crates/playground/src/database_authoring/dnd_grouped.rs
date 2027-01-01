@@ -119,6 +119,23 @@ pub(crate) enum DatabaseDragState {
 }
 
 impl DatabaseDragState {
+    pub(crate) fn block_id(&self) -> &str {
+        match self {
+            Self::ColumnResize { block_id, .. }
+            | Self::ProgressScrub { block_id, .. }
+            | Self::CalendarReschedule { block_id, .. }
+            | Self::CalendarResize { block_id, .. }
+            | Self::KanbanMoveCard { block_id, .. }
+            | Self::GroupSettingReorder { block_id, .. }
+            | Self::TableRowReorder { block_id, .. }
+            | Self::TableColumnReorder { block_id, .. } => block_id,
+            Self::KanbanLane(drag) => &drag.block_id,
+            Self::TableArea(drag) => &drag.block_id,
+        }
+    }
+}
+
+impl DatabaseDragState {
     pub(super) fn cursor(&self) -> CursorStyle {
         match self {
             Self::ColumnResize { .. }
@@ -249,6 +266,9 @@ impl PlaygroundView {
         } else {
             DatabaseRowGroupUpdate::None
         };
+        if self.is_database_block_write_readonly(block_id) {
+            return (None, false);
+        }
         let before_sv = self.page().and_then(|p| p.encode_state_vector_v1().ok());
         let mutated = if let Ok(page) = self.page_mut() {
             let _ = page.stop_capturing();

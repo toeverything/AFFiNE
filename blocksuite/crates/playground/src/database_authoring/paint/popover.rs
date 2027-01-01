@@ -76,7 +76,7 @@ impl PlaygroundView {
             _ => hovered_item.map(|hit| {
                 database::database_authoring_hit_cursor(
                     &hit.kind,
-                    self.is_database_write_readonly(),
+                    self.is_database_block_write_readonly(&block_id),
                 )
             }),
         };

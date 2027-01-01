@@ -125,7 +125,7 @@ impl PlaygroundView {
                 true
             }
             DatabaseAuthoringHitKind::View(database::DatabaseViewAction::DeleteDatabase) => {
-                if self.is_database_write_readonly() {
+                if self.is_database_block_write_readonly(block_id) {
                     return true;
                 }
                 self.flow
@@ -193,7 +193,7 @@ impl PlaygroundView {
         let Some(target) = self.database_hover.target.clone() else {
             return false;
         };
-        let readonly = self.is_database_write_readonly();
+        let readonly = self.is_database_block_write_readonly(block_id);
         let code_scroll = self
             .flow_layout()
             .and_then(|l| l.block(block_id).and_then(|b| b.body.code_scroll));

@@ -57,8 +57,11 @@ impl PlaygroundView {
             else {
                 return false;
             };
-            let max =
-                database::more_views_scroll_limit(db, height, !self.is_database_write_readonly());
+            let max = database::more_views_scroll_limit(
+                db,
+                height,
+                !self.is_database_block_write_readonly(&block_id),
+            );
             if self
                 .flow
                 .database_state
@@ -129,11 +132,13 @@ impl PlaygroundView {
     ) -> bool {
         let pos_x = f32::from(event.position.x);
         let pos_y = f32::from(event.position.y);
-        if self.is_database_write_readonly() {
-            if self.database_drag.is_some() {
-                // The view turned read-only during the drag: drop it with its previews.
-                self.dismiss_all_database_authoring(None, cx);
-            }
+        if self
+            .database_drag
+            .as_ref()
+            .is_some_and(|drag| self.is_database_block_write_readonly(drag.block_id()))
+        {
+            // The view or block turned read-only/locked during the drag: drop it with its previews.
+            self.dismiss_all_database_authoring(None, cx);
             self.update_database_hover(Some((pos_x, pos_y)), window, cx);
             return false;
         }
@@ -364,7 +369,7 @@ impl PlaygroundView {
         let Some(drag) = self.database_drag.take() else {
             return false;
         };
-        if self.is_database_write_readonly() {
+        if self.is_database_block_write_readonly(drag.block_id()) {
             if let DatabaseDragState::ColumnResize {
                 block_id,
                 start_scroll_x: Some(sx),
@@ -555,6 +560,15 @@ impl PlaygroundView {
             partition_end,
         }) = &hit.kind
         {
+            if self.is_database_block_write_readonly(&block_id) {
+                self.flow
+                    .database_state
+                    .authoring_mut(&block_id)
+                    .dismiss_popovers();
+                self.clear_database_hover(cx);
+                cx.notify();
+                return true;
+            }
             let mut row_rects: Vec<(usize, blocksuite_editor::block_flow::FlowRect)> = overlay
                 .hits
                 .iter()
@@ -630,7 +644,7 @@ impl PlaygroundView {
                 .database_state
                 .authoring_mut(&block_id)
                 .dismiss_popovers();
-            if !self.is_database_write_readonly() {
+            if !self.is_database_block_write_readonly(&block_id) {
                 self.dispatch_database_navigation(
                     &block_id,
                     database::DatabaseNavKey::Delete,
@@ -665,7 +679,7 @@ impl PlaygroundView {
                 .database_state
                 .authoring_mut(&block_id)
                 .dismiss_popovers();
-            if !self.is_database_write_readonly() {
+            if !self.is_database_block_write_readonly(&block_id) {
                 let now_ms = self.now_ms(cx) as u64;
                 let (before_sv, mutated) = self.commit_grouped_database_row_move(
                     &block_id,
@@ -685,6 +699,16 @@ impl PlaygroundView {
             return true;
         }
 
+        if self.is_database_block_write_readonly(&block_id) {
+            self.flow
+                .database_state
+                .authoring_mut(&block_id)
+                .dismiss_popovers();
+            self.clear_database_hover(cx);
+            self.editor_focus.focus(window, cx);
+            cx.notify();
+            return true;
+        }
         let snap = self.snapshot.clone();
         let Some(db_data) = snap
             .as_deref()

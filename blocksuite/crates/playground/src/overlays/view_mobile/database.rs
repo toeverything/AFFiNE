@@ -497,7 +497,7 @@ impl PlaygroundView {
             column_id,
             current,
         } = &target.kind
-            && !self.is_database_write_readonly()
+            && !self.is_database_block_write_readonly(block_id)
         {
             self.focus_database_table_cell(block_id, row_id, column_id, target.rect.y + 1.0);
             if let Some(w) = window.as_deref()
@@ -538,7 +538,7 @@ impl PlaygroundView {
         let available = match action {
             database::DatabaseHitKind::AddRow
             | database::DatabaseHitKind::CalendarNewRow { .. } => {
-                !self.is_database_write_readonly()
+                !self.is_database_block_write_readonly(block_id)
                     && accessibility
                         .new_record
                         .as_ref()
@@ -639,7 +639,7 @@ impl PlaygroundView {
                 column_id,
                 current,
             } => {
-                if self.is_database_write_readonly() {
+                if self.is_database_block_write_readonly(block_id) {
                     if self.database_readonly || self.flow.database_state.mobile_readonly {
                         self.flow
                             .database_state
@@ -658,7 +658,7 @@ impl PlaygroundView {
                 true
             }
             database::DatabaseHitKind::AddRow => {
-                if self.is_database_write_readonly() {
+                if self.is_database_block_write_readonly(block_id) {
                     if self.database_readonly || self.flow.database_state.mobile_readonly {
                         self.flow
                             .database_state

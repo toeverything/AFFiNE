@@ -224,7 +224,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         if target_ids.is_empty() {
@@ -263,6 +263,17 @@ impl PlaygroundView {
             .flat_map(BlockNode::walk)
             .map(|node| node.id.clone())
             .collect();
+        let lock_idx = super::lock_guard::SnapshotLockIndex::new(&snapshot);
+        if target_ids.iter().any(|id| lock_idx.is_block_locked(id))
+            || top_selected
+                .iter()
+                .any(|(parent_id, _)| lock_idx.is_block_locked(parent_id))
+            || deleted_subtree_ids
+                .iter()
+                .any(|id| lock_idx.is_block_locked(id))
+        {
+            return Ok(());
+        }
         let return_caret_id = (self.block_selection_return_caret.take())
             .filter(|id| !deleted_subtree_ids.contains(id) && snapshot.block(id).is_some());
         let keep_kb = std::mem::take(&mut self.keep_keyboard_on_block_selection);

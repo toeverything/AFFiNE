@@ -1,6 +1,6 @@
 //! Safe cell value coercion helpers for `PageDocSession::change_database_column_type`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
@@ -129,22 +129,30 @@ pub(super) fn coerce_column_cells(
         .cloned()
         .unwrap_or_default();
     let mut option_id_by_label: BTreeMap<String, String> = BTreeMap::new();
+    let mut used_option_ids: BTreeSet<String> = BTreeSet::new();
     for opt in &next_options {
-        if let (Some(id), Some(val)) = (
-            opt.get("id").and_then(JsonValue::as_str),
-            opt.get("value").and_then(JsonValue::as_str),
-        ) {
-            option_id_by_label.insert(val.to_string(), id.to_string());
+        if let Some(id) = opt.get("id").and_then(JsonValue::as_str) {
+            used_option_ids.insert(id.to_string());
+            if let Some(val) = opt.get("value").and_then(JsonValue::as_str) {
+                option_id_by_label.insert(val.to_string(), id.to_string());
+            }
         }
     }
+    let mut next_option_seq: usize = next_options.len();
     let mut ensure_option = |label: &str| -> String {
         let trimmed = label.trim();
         if let Some(existing_id) = option_id_by_label.get(trimmed) {
             return existing_id.clone();
         }
-        let idx = next_options.len();
-        let id = format!("opt-{client_id:x}-{idx:x}");
-        let color = DEFAULT_TAG_COLORS[idx % DEFAULT_TAG_COLORS.len()];
+        let color_idx = next_options.len();
+        let id = loop {
+            let candidate = format!("opt-{client_id:x}-{next_option_seq:x}");
+            next_option_seq = next_option_seq.wrapping_add(1);
+            if used_option_ids.insert(candidate.clone()) {
+                break candidate;
+            }
+        };
+        let color = DEFAULT_TAG_COLORS[color_idx % DEFAULT_TAG_COLORS.len()];
         next_options.push(json!({
             "id": id,
             "value": trimmed,
@@ -594,5 +602,46 @@ mod tests {
             db3.cell("r-yes", "c-pct").and_then(|v| v.as_i64()),
             Some(50)
         );
+    }
+
+    #[test]
+    fn coerce_column_cells_allocates_collision_free_option_ids_after_deletions() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use super::{DatabaseCellValue, DatabaseColumn, DatabaseData, coerce_column_cells};
+
+        let client_id = 0x42_u64;
+        // Simulate an existing select column where `opt-42-0` was deleted and `opt-42-1` remains,
+        // so `next_options.len() == 1` would collide with `opt-42-1` under a naive `.len()` index.
+        let old_col = DatabaseColumn {
+            id: "c-tags".into(),
+            name: "Tags".into(),
+            column_type: "select".into(),
+            data: json!({
+                "options": [
+                    { "id": "opt-42-1", "value": "Existing", "color": "var(--affine-tag-blue)" }
+                ]
+            }),
+        };
+        let db = DatabaseData {
+            title: Default::default(),
+            columns: vec![old_col.clone()],
+            views: Vec::new(),
+            rows: vec![crate::read::DatabaseRow {
+                row_id: "r1".into(),
+                title: Default::default(),
+                created_at: None,
+            }],
+            cells: BTreeMap::from([(
+                ("r1".into(), "c-tags".into()),
+                DatabaseCellValue::Text("NewLabel".into()),
+            )]),
+        };
+        let (new_data, _) = coerce_column_cells(&db, &old_col, "c-tags", "select", client_id);
+        let opts = new_data["options"].as_array().expect("options array");
+        assert_eq!(opts.len(), 2);
+        let ids: BTreeSet<&str> = opts.iter().filter_map(|o| o["id"].as_str()).collect();
+        assert_eq!(ids.len(), 2, "option IDs must be unique: {opts:?}");
+        assert!(ids.contains("opt-42-1"));
     }
 }

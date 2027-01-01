@@ -610,6 +610,9 @@ impl PlaygroundView {
                 now_ms,
             )
         } else {
+            if self.is_database_block_write_readonly(&block_id) {
+                return false;
+            }
             let before_sv = self.page().and_then(|p| p.encode_state_vector_v1().ok());
             let ok = if let Ok(page) = self.page_mut() {
                 let _ = page.stop_capturing();

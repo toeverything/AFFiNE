@@ -106,7 +106,6 @@ impl PlaygroundView {
         let transform = target.transform;
         let content_bounds = target.content_bounds;
         let camera_key = self.current_database_hover_camera_key();
-        let readonly = self.is_database_write_readonly();
 
         // 1. Popover isolation: an open database popover always captures hover first and blocks
         //    any underlying Table / Kanban / Calendar hover or cursor from bleeding through.
@@ -134,7 +133,10 @@ impl PlaygroundView {
                             index,
                             rect: hit.rect,
                         },
-                        database_authoring_hit_cursor(&hit.kind, readonly),
+                        database_authoring_hit_cursor(
+                            &hit.kind,
+                            self.is_database_block_write_readonly(&pop_block),
+                        ),
                     )
                 }
                 PopoverTarget::Input => (HoverTargetRef::PopoverBackground, CursorStyle::IBeam),
@@ -209,6 +211,7 @@ impl PlaygroundView {
         };
 
         let block_id = block.block_id.as_str();
+        let readonly = self.is_database_block_write_readonly(block_id);
         let lx = world_x - block.x;
         let ly = world_y - block.y;
         let code_scroll = block.body.code_scroll;

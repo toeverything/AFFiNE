@@ -1,21 +1,19 @@
 //! Note header interactions, collapse and expand mutations, lock guards, and Page navigation.
 
-use std::collections::{HashMap, HashSet};
-
 use blocksuite_editor::edgeless::{
     CanvasCardScale, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, embed_synced_pre_fold_height,
 };
-use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, SurfaceElementKind};
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot};
 use ui::{Context, Window};
 use y_octo::{Any, SessionValue};
 
 use crate::{
     PlaygroundMode, PlaygroundView,
     directory::EditorDocId,
-    editor_session::{DocPoint, DocumentSelection},
+    editor_session::{DocPoint, DocumentSelection, SnapshotLockIndex},
 };
 
-use super::{note_collapse, note_collapsed_height, note_scale, prop_bool};
+use super::{note_collapse, note_collapsed_height, note_scale};
 
 const TITLE_ONLY_COLLAPSED_HEIGHT: f64 = EdgelessCanvasState::PAGE_NOTE_HEADER_HEIGHT as f64;
 
@@ -29,40 +27,7 @@ enum NoteCollapseMode {
 /// Reads the block lock from the current snapshot: its `lockedBySelf` flag or the flag
 /// of any Group above it, across every Surface in the tree. A Group cycle ends the walk.
 fn snapshot_block_is_locked(snap: &PageSnapshot, note_id: &str) -> bool {
-    let Some(root) = snap.root.as_ref() else {
-        return false;
-    };
-    if snap
-        .block(note_id)
-        .is_some_and(|n| prop_bool(n, "prop:lockedBySelf", false))
-    {
-        return true;
-    }
-    let mut parent_group: HashMap<&str, (&str, bool)> = HashMap::new();
-    for node in root.walk() {
-        let BlockContent::Surface { elements, .. } = &node.content else {
-            continue;
-        };
-        for el in elements {
-            if let SurfaceElementKind::Group { children, .. } = &el.kind {
-                for cid in children {
-                    parent_group.insert(cid.as_str(), (el.id.as_str(), el.locked_by_self));
-                }
-            }
-        }
-    }
-    let mut visited = HashSet::new();
-    let mut cur = note_id;
-    while let Some(&(gid, locked)) = parent_group.get(cur) {
-        if locked {
-            return true;
-        }
-        if !visited.insert(gid) {
-            return false;
-        }
-        cur = gid;
-    }
-    false
+    SnapshotLockIndex::new(snap).node_or_group_is_locked(note_id)
 }
 
 impl PlaygroundView {

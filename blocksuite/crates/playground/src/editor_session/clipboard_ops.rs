@@ -118,7 +118,7 @@ impl PlaygroundView {
     }
 
     fn clipboard_image_slice(&self, item: &ui::ClipboardItem) -> Option<(Slice, PasteMedia)> {
-        if self.mode != crate::PlaygroundMode::Page || self.page_readonly {
+        if self.mode != crate::PlaygroundMode::Page || self.is_editor_write_blocked() {
             return None;
         }
         let page_id = self.page_id.as_deref()?;
@@ -410,7 +410,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         let split_code = matches!(target, PasteTarget::EnterAcrossBlocks);

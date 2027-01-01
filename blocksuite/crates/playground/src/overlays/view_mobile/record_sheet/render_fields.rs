@@ -325,7 +325,7 @@ impl PlaygroundView {
         window: Option<&mut ui::Window>,
         cx: &mut Context<Self>,
     ) {
-        if self.is_database_write_readonly() {
+        if self.is_database_block_write_readonly(block_id) {
             return;
         }
         let now_ms = self.now_ms(cx) as u64;

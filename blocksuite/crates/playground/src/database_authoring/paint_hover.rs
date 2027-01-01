@@ -105,7 +105,7 @@ impl PlaygroundView {
             );
             return wrap_clipped(out);
         };
-        let readonly = self.is_database_write_readonly();
+        let readonly = self.is_database_block_write_readonly(block_id);
         // The row whose cell is being edited never shows its `OPEN` and `…` buttons.
         let editing_row = self
             .flow

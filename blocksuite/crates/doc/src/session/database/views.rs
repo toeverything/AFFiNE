@@ -602,6 +602,16 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
+        let raw_id = view_json
+            .get("id")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| DocError::InvalidState("database view id must not be empty".into()))?;
+        if raw_id.is_empty() || raw_id.trim() != raw_id {
+            return Err(DocError::InvalidState(
+                "database view id must be non-empty without surrounding whitespace".into(),
+            ));
+        }
+        let view_id = raw_id.to_owned();
         if let Some(view) = view_json.as_object_mut()
             && (view.get("mode").and_then(JsonValue::as_str) == Some("kanban")
                 || view.get("groupBy").is_some_and(JsonValue::is_object))
@@ -613,7 +623,20 @@ impl PageDocSession {
         self.structural_edit(now_ms, move |page| {
             let views_target =
                 TypeTarget::Path(TypePath::root("blocks").key(&block_id).key("prop:views"));
-            let len = page.inner().read_array(&views_target)?.len() as u64;
+            let existing = page.inner().read_array(&views_target)?;
+            for item in &existing {
+                if let SessionReadValue::Map(map_id) = item
+                    && let Some(SessionReadValue::Any(Any::String(existing_id))) = page
+                        .inner()
+                        .get_map_value(&TypeTarget::Identity(map_id.clone()), "id")?
+                    && existing_id == view_id
+                {
+                    return Err(DocError::InvalidState(format!(
+                        "duplicate database view id `{view_id}`"
+                    )));
+                }
+            }
+            let len = existing.len() as u64;
             page.inner_mut().array_insert(
                 &views_target,
                 len,
@@ -1347,5 +1370,49 @@ mod tests {
                 "deleted column must not be resurrected in view.columns"
             );
         }
+    }
+
+    #[test]
+    fn add_database_view_rejects_empty_and_duplicate_view_ids_without_mutation() {
+        let mut page = seed_table(1);
+        let sv_before = page.encode_state_vector_v1().unwrap();
+        assert!(
+            page.add_database_view(
+                "db",
+                json!({ "id": "", "name": "Empty", "mode": "table" }),
+                20,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_database_view(
+                "db",
+                json!({ "id": "   ", "name": "Blank", "mode": "table" }),
+                21,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_database_view(
+                "db",
+                json!({ "id": " v ", "name": "Padded", "mode": "table" }),
+                22,
+            )
+            .is_err()
+        );
+        assert!(
+            page.add_database_view(
+                "db",
+                json!({ "id": "v-table", "name": "Dup", "mode": "table" }),
+                23,
+            )
+            .is_err()
+        );
+        assert_eq!(page.encode_state_vector_v1().unwrap(), sv_before);
+        let snap = page.read_page_snapshot().unwrap();
+        let BlockContent::Database(db) = &snap.block("db").unwrap().content else {
+            panic!("expected database block");
+        };
+        assert_eq!(db.views.len(), 1);
     }
 }

@@ -69,6 +69,9 @@ impl PlaygroundView {
             .or_else(|| hover.add_drag.as_ref().map(|d| d.block_id.as_str()))
             .or(hover.block_id.as_deref())
             .or_else(|| focused_cell.map(|c| c.block_id.as_str()))?;
+        if self.is_table_block_readonly(active_block_id) {
+            return None;
+        }
         let focused_cell = focused_cell.filter(|c| c.block_id == active_block_id);
         let block = layout.block(active_block_id)?;
         if block.body.table_cells.is_empty() {
@@ -239,6 +242,9 @@ impl PlaygroundView {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
+                        if this.is_table_block_readonly(&bid) {
+                            return;
+                        }
                         if this
                             .table_cell
                             .as_ref()

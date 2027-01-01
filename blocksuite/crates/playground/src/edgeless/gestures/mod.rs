@@ -29,7 +29,7 @@ use super::{
     SpatialItemKind, build_link_picker, compute_drag_selection_snap_delta, constrain_shift_drag,
     eraser_step_hits, hit_test_note_slice_gap, mindmap_arrow_target, next_index_after,
     next_spatial_index, normalized_rect, note_collapse, note_collapsed_height, note_scale,
-    prop_bool, rotate_point_around,
+    rotate_point_around,
 };
 
 pub(super) use tools::write_item_delta;

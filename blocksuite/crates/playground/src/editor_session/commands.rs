@@ -211,6 +211,7 @@ impl PlaygroundView {
             .transpose()?
             .flatten();
         if let Some(s) = restored {
+            self.clear_block_selection_fields();
             self.dismiss_all_database_authoring(None, cx);
             self.editor.selection = Some(DocumentSelection {
                 anchor: DocPoint::new(s.anchor.0, s.anchor.1),
@@ -230,7 +231,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         // BlockSuite resets the pending marks of a caret once typed text took them or the caret
@@ -542,6 +543,16 @@ impl PlaygroundView {
                 let Some((parent, source_slot)) = parent_of(snap_ref, source) else {
                     return Ok(());
                 };
+                let lock_idx = super::lock_guard::SnapshotLockIndex::new(snap_ref);
+                if lock_idx.is_block_locked(target)
+                    || lock_idx.is_block_locked(source)
+                    || lock_idx.is_block_locked(&parent.id)
+                    || snap_ref
+                        .block(source)
+                        .is_some_and(|n| super::lock_guard::any_locked_in_subtree(n, &lock_idx))
+                {
+                    return Ok(());
+                }
                 let next_title = if snap_ref.root.as_ref().is_some_and(|r| r.id == *target) {
                     let target_text = snap_ref.block(target).and_then(text_content).unwrap_or("");
                     let raw_source = snap_ref.block(source).and_then(text_content).unwrap_or("");
@@ -634,7 +645,7 @@ impl PlaygroundView {
         let m = e.keystroke.modifiers;
         let cmd = m.secondary(cx);
         let key = e.keystroke.key.as_str();
-        let page_ro = self.active_mode_readonly();
+        let page_ro = self.is_editor_write_blocked();
         let shortcut = match (key, cmd, m.number_of_modifiers(), m.alt, m.shift) {
             ("backspace", true, 1, _, _) => self.dedent_selection_to_note(w, cx),
             ("up" | "down", true, 2, true, false) | ("up" | "down", true, 2, false, true) => {

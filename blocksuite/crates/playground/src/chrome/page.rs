@@ -227,6 +227,9 @@ impl PlaygroundView {
             .iter()
             .filter(|b| b.body.kind == FlowKind::Database)
         {
+            if self.is_database_block_write_readonly(&block.block_id) {
+                continue;
+            }
             let Some(BlockContent::Database(data)) =
                 snapshot.block(&block.block_id).map(|n| &n.content)
             else {

@@ -287,7 +287,7 @@ impl PlaygroundView {
         let Some(drag) = self.overlays.table_hover.add_drag.take() else {
             return;
         };
-        if self.table_is_readonly() {
+        if self.is_table_block_readonly(&drag.block_id) {
             cx.notify();
             return;
         }

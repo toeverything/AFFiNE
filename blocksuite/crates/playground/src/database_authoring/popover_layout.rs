@@ -149,7 +149,7 @@ impl PlaygroundView {
             window.layout_direction(),
             self.locale,
             self.form_factor,
-            self.is_database_write_readonly(),
+            self.is_database_block_write_readonly(&block_id),
             self.flow.database_state.clock_ms,
             &offset_at,
             &self.page_titles,

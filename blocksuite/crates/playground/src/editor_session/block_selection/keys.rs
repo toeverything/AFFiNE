@@ -101,7 +101,7 @@ impl PlaygroundView {
                     );
                     return Ok(true);
                 }
-                if self.active_mode_readonly() {
+                if self.is_editor_write_blocked() {
                     return Ok(true);
                 }
                 let last_id = self.editor.block_selection.last().cloned();
@@ -136,7 +136,7 @@ impl PlaygroundView {
             "c" | "x" if cmd => {
                 if let Some(slice) = self.block_selection_slice() {
                     self.write_clipboard_slice(&slice, cx);
-                    if key == "x" {
+                    if key == "x" && !self.is_editor_write_blocked() {
                         self.delete_selected_blocks(w, cx)?;
                     }
                 }
@@ -148,14 +148,12 @@ impl PlaygroundView {
             }
             "z" if cmd => {
                 if !self.active_mode_readonly() {
-                    self.clear_block_selection_fields();
                     self.history(m.shift, w, cx)?;
                 }
                 Ok(true)
             }
             "y" if cmd => {
                 if !self.active_mode_readonly() {
-                    self.clear_block_selection_fields();
                     self.history(true, w, cx)?;
                 }
                 Ok(true)

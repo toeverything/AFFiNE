@@ -94,20 +94,7 @@ impl PlaygroundView {
     /// and every ancestor block up to the root (including an enclosing `affine:note` and
     /// any Surface Group containing that note).
     pub(super) fn is_block_in_locked_subtree(&self, block_id: &str) -> bool {
-        if self.is_note_locked(block_id) {
-            return true;
-        }
-        let Some(root) = self.snapshot.as_deref().and_then(|snap| snap.root.as_ref()) else {
-            return false;
-        };
-        let mut cur = block_id;
-        while let Some((parent, _)) = super::find_parent(root, cur) {
-            if self.is_note_locked(&parent.id) {
-                return true;
-            }
-            cur = &parent.id;
-        }
-        false
+        self.is_block_locked_in_subtree(block_id)
     }
 
     /// Trigger a link preview reload for a `Bookmark` or `ExternalEmbed` block.

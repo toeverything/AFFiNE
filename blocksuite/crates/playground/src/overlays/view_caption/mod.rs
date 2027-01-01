@@ -189,7 +189,7 @@ impl PlaygroundView {
         };
         let block_id = ed.block_id.clone();
         if end == InlineTargetEnd::CommitPreedit
-            && !self.active_mode_readonly()
+            && !self.is_block_write_blocked(&block_id)
             && ed.input.unmark().is_some()
         {
             let now_ms = cx.as_ref().map(|cx| self.now_ms(cx) as u64).unwrap_or(0);
@@ -329,10 +329,8 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut InlineCaptionEditor) -> Option<TextSplice>,
     ) -> Option<()> {
-        if self.caption_editor.is_none() {
-            return None;
-        }
-        if self.active_mode_readonly() {
+        let block_id = self.caption_editor.as_ref()?.block_id.clone();
+        if self.is_block_write_blocked(&block_id) {
             self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
             return None;
         }
@@ -513,7 +511,11 @@ impl PlaygroundView {
                 true
             }
             "enter" => {
-                if self.active_mode_readonly() {
+                if self
+                    .caption_editor
+                    .as_ref()
+                    .is_some_and(|ed| self.is_block_write_blocked(&ed.block_id))
+                {
                     self.finish_inline_targets(
                         InlineTargetEnd::DiscardPreedit,
                         Some(window),
@@ -559,7 +561,11 @@ impl PlaygroundView {
                         true
                     }
                     None => {
-                        if self.active_mode_readonly() {
+                        if self
+                            .caption_editor
+                            .as_ref()
+                            .is_some_and(|ed| self.is_block_write_blocked(&ed.block_id))
+                        {
                             self.finish_inline_targets(
                                 InlineTargetEnd::DiscardPreedit,
                                 Some(window),
@@ -576,14 +582,14 @@ impl PlaygroundView {
     }
 
     fn split_caption_into_paragraph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_mode_readonly() {
-            self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
-            return;
-        }
         let Some(ed) = self.caption_editor.as_ref() else {
             return;
         };
         let block_id = ed.block_id.clone();
+        if self.is_block_write_blocked(&block_id) {
+            self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+            return;
+        }
         // Match JS block-caption.ts: split at selectionStart, preserving any selected text in the new paragraph.
         let split_byte = utf16_to_byte(&ed.input.text, ed.input.selection.start);
         let before_caption = ed.input.text[..split_byte].to_string();

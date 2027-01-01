@@ -363,6 +363,9 @@ impl PlaygroundView {
         }
         let no_rows = std::collections::BTreeSet::new();
         for block_id in blocks {
+            if self.is_database_block_write_readonly(&block_id) {
+                continue;
+            }
             let selected = self
                 .flow
                 .database_state
@@ -422,7 +425,9 @@ impl PlaygroundView {
         window: &Window,
         out: &mut Vec<AnyElement>,
     ) {
-        if self.form_factor.is_touch_form_factor() || self.is_database_write_readonly() {
+        if self.form_factor.is_touch_form_factor()
+            || self.is_database_block_write_readonly(block_id)
+        {
             return;
         }
         let Some(data) = self.database_data(block_id) else {

@@ -87,7 +87,9 @@ impl PlaygroundView {
             self.change_selection(DocumentSelection::caret(DocPoint::new(&block.id, 0)), w, cx);
             return Ok(());
         }
-        if self.active_mode_readonly() {
+        if self.active_mode_readonly()
+            || note.is_some_and(|n| self.is_block_locked_in_subtree(&n.id))
+        {
             return Ok(());
         }
 

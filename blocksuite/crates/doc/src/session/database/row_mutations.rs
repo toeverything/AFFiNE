@@ -140,6 +140,17 @@ impl PageDocSession {
         now_ms: u64,
     ) -> DocResult<PageCommit> {
         ensure_database_block_exists(self, block_id)?;
+        if row_id.is_empty() {
+            return Err(DocError::InvalidState(
+                "database row id cannot be empty".into(),
+            ));
+        }
+        let blocks_root = TypeTarget::Path(TypePath::root("blocks"));
+        if self.inner().get_map_value(&blocks_root, row_id)?.is_some() {
+            return Err(DocError::InvalidState(format!(
+                "database row id `{row_id}` already exists"
+            )));
+        }
         let db_target = TypeTarget::Path(TypePath::root("blocks").key(block_id));
         let existing_cells = self.inner().get_map_value(&db_target, "prop:cells")?;
         if !matches!(
@@ -158,6 +169,11 @@ impl PageDocSession {
             }
         }
         let (dedup_ids, had_dups) = self.unique_children_with_dups(block_id)?;
+        if dedup_ids.iter().any(|id| id == row_id) {
+            return Err(DocError::InvalidState(format!(
+                "database row id `{row_id}` already exists in children"
+            )));
+        }
         let insert_idx = before_row_id
             .and_then(|target| dedup_ids.iter().position(|id| id == target))
             .map(|pos| pos as u64);
@@ -938,5 +954,60 @@ mod tests {
                 .collect();
             assert_eq!(order, expected, "{column} -> {to_index}");
         }
+    }
+
+    #[test]
+    fn duplicate_row_id_and_duplicate_column_id_are_rejected_without_mutation() {
+        let mut page = seed_db();
+        let before = snapshot_db(&page);
+        assert!(before.rows.iter().any(|r| r.row_id == "r1"));
+
+        // Duplicate row ID rejected without overwriting cells or duplicating sys:children.
+        assert!(
+            page.insert_database_row_at_with_cells(
+                "db1",
+                "r1",
+                None,
+                "Overwrite",
+                vec![],
+                true,
+                80
+            )
+            .is_err()
+        );
+        assert!(
+            page.insert_database_row_at_with_cells("db1", "", None, "Empty", vec![], true, 81)
+                .is_err()
+        );
+        let after_row = snapshot_db(&page);
+        assert_eq!(after_row.rows.len(), before.rows.len());
+        assert_eq!(
+            after_row.rows.iter().filter(|r| r.row_id == "r1").count(),
+            1
+        );
+
+        // Duplicate / empty column ID rejected without appending to prop:columns.
+        let dup_col = crate::schema::DatabaseColumnSpec {
+            id: "c-rich".into(),
+            name: "Duplicate".into(),
+            column_type: "rich-text".into(),
+            data: serde_json::json!({}),
+        };
+        assert!(
+            page.add_database_column("db1", None, dup_col, None, 82)
+                .is_err()
+        );
+        let empty_col = crate::schema::DatabaseColumnSpec {
+            id: "".into(),
+            name: "Empty".into(),
+            column_type: "rich-text".into(),
+            data: serde_json::json!({}),
+        };
+        assert!(
+            page.add_database_column("db1", None, empty_col, None, 83)
+                .is_err()
+        );
+        let after_col = snapshot_db(&page);
+        assert_eq!(after_col.columns.len(), before.columns.len());
     }
 }

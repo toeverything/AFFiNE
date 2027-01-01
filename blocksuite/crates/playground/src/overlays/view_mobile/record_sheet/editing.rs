@@ -66,9 +66,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_database_write_readonly() {
-            return;
-        }
         let Some((block, row)) = self
             .database_record_sheet
             .as_ref()
@@ -76,6 +73,9 @@ impl PlaygroundView {
         else {
             return;
         };
+        if self.is_database_block_write_readonly(&block) {
+            return;
+        }
         let Some(col) = self
             .database_snapshot_data(&block)
             .and_then(|db| db.columns.into_iter().find(|c| c.id == column))
@@ -134,9 +134,6 @@ impl PlaygroundView {
     }
 
     pub(super) fn record_add_property(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_database_write_readonly() {
-            return;
-        }
         let Some(block) = self
             .database_record_sheet
             .as_ref()
@@ -144,6 +141,9 @@ impl PlaygroundView {
         else {
             return;
         };
+        if self.is_database_block_write_readonly(&block) {
+            return;
+        }
         self.finish_record_sheet_field_edit(Some(window), cx);
         self.update_database_authoring(
             &block,
@@ -189,10 +189,6 @@ impl PlaygroundView {
     /// `ReferenceOpenMode::CenterPeek` on desktop or `ReferenceOpenMode::ActiveView` on touch and
     /// narrow viewports (falling back to standalone `open_linked_doc` without a host handler).
     pub(super) fn record_create_linked_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_database_write_readonly() {
-            return;
-        }
-        self.finish_record_sheet_field_edit(Some(window), cx);
         let Some((block_id, row_id)) = self
             .database_record_sheet
             .as_ref()
@@ -200,6 +196,10 @@ impl PlaygroundView {
         else {
             return;
         };
+        if self.is_database_block_write_readonly(&block_id) {
+            return;
+        }
+        self.finish_record_sheet_field_edit(Some(window), cx);
         let Some(row_title) = self.database_snapshot_data(&block_id).and_then(|db| {
             db.rows
                 .into_iter()

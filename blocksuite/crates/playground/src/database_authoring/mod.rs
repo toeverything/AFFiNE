@@ -150,6 +150,12 @@ impl PlaygroundView {
             || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
     }
 
+    /// Block-scoped write gate for `affine:database`: true when global database writes are
+    /// read-only OR `block_id` lies inside a locked note or locked surface group.
+    pub(crate) fn is_database_block_write_readonly(&self, block_id: &str) -> bool {
+        self.is_database_write_readonly() || self.is_block_locked_in_subtree(block_id)
+    }
+
     /// Dismiss open database popovers and drag previews on every database block except `keep_block`.
     pub(crate) fn dismiss_all_database_authoring(
         &mut self,
@@ -294,7 +300,7 @@ impl PlaygroundView {
             .flow_layout()
             .and_then(|l| l.block(block_id).and_then(|b| b.body.code_scroll));
         let scroll_x = self.database_block_scroll_x(block_id, code_scroll);
-        if self.is_database_write_readonly() {
+        if self.is_database_block_write_readonly(block_id) {
             // Read-only mode still permits safe `OpenLinkUrl` clicks (matching `PointingHand`).
             if let Some(DatabaseAuthoringHitKind::OpenLinkUrl { url }) = hits
                 .iter()

@@ -98,7 +98,7 @@ impl PlaygroundView {
 
         if let Some(mut cell) = self.table_cell.take() {
             if end == InlineTargetEnd::CommitPreedit
-                && !self.table_is_readonly()
+                && !self.is_table_block_readonly(&cell.block_id)
                 && let Some((start, del, insert)) = cell.input.unmark()
             {
                 let now_ms = cx.as_ref().map(|cx| self.now_ms(cx) as u64).unwrap_or(0);
@@ -345,7 +345,18 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut TableCellEdit<'_>) -> Option<TextSplice>,
     ) -> Option<()> {
-        if self.table_is_readonly() || self.has_table_area() {
+        if self.has_table_area() {
+            return None;
+        }
+        if self.table_is_readonly() {
+            if self
+                .table_cell
+                .as_ref()
+                .is_some_and(|cell| self.is_block_locked_in_subtree(&cell.block_id))
+            {
+                self.finish_inline_targets(InlineTargetEnd::DiscardPreedit, Some(window), Some(cx));
+                return Some(());
+            }
             return None;
         }
         let (block_id, row_id, column_id, splice, cancelled) = {

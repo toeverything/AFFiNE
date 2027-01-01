@@ -17,6 +17,9 @@ impl PlaygroundView {
         (start, del, insert): (usize, usize, &str),
         now_ms: u64,
     ) -> bool {
+        if self.is_database_block_write_readonly(target.block_id()) {
+            return false;
+        }
         if let DatabaseInlineTarget::DatabaseTitle { block_id }
         | DatabaseInlineTarget::DatabaseMenuTitle { block_id } = target
         {

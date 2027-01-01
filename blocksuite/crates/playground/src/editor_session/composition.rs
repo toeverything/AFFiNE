@@ -393,7 +393,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         if self.mode == PlaygroundMode::Page

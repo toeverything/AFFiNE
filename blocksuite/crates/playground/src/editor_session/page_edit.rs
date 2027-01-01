@@ -3,6 +3,7 @@ use std::{
     collections::BTreeSet,
     fmt,
     rc::Rc,
+    sync::Arc,
 };
 
 use blocksuite_editor::directory::{EditorDocId, WorkspaceDocDirectory};
@@ -175,11 +176,15 @@ impl PlaygroundView {
         let continuing_group = group.is_some_and(|id| page.is_history_group_open(id));
         let previous_title = read_root_title(page, root_id.as_deref())?;
         let restore_title = cached_title.unwrap_or_else(|| previous_title.clone());
+        let pre_snapshot: Option<Arc<PageSnapshot>> = match self.snapshot.clone() {
+            Some(snapshot) => Some(snapshot),
+            None => Some(Arc::new(page.read_page_snapshot()?)),
+        };
         // A view without a snapshot yet reads the page, so the gate never fails open.
-        let database_blocks = match self.snapshot.as_deref() {
+        let database_blocks = match pre_snapshot.as_deref() {
             _ if !database_readonly => BTreeSet::new(),
             Some(snapshot) => database_block_ids(snapshot),
-            None => database_block_ids(&page.read_page_snapshot()?),
+            None => BTreeSet::new(),
         };
         let dir: &mut dyn WorkspaceDocDirectory = match self.custom_doc_directory.as_deref_mut() {
             Some(custom) => custom,
@@ -187,6 +192,7 @@ impl PlaygroundView {
         };
         let mut preflight_title = None;
         let database_rejected = Cell::new(false);
+        let locked_rejected = Cell::new(false);
         let output = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&output);
         let result = page.structural_edit_checked(
@@ -197,6 +203,27 @@ impl PlaygroundView {
                 Ok(())
             },
             |validated, commit| {
+                if let Some(pre_snap) = pre_snapshot.as_deref() {
+                    let pre_lock = super::lock_guard::SnapshotLockIndex::new(pre_snap);
+                    let changed = changed_block_ids(commit);
+                    let locked_touched: Vec<&str> = changed
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|id| pre_lock.is_block_locked(id))
+                        .collect();
+                    if !locked_touched.is_empty() {
+                        let post_snap = validated.read_page_snapshot()?;
+                        let post_lock = super::lock_guard::SnapshotLockIndex::new(&post_snap);
+                        if locked_touched.iter().any(|id| {
+                            post_snap.block(id).is_none() || post_lock.is_block_locked(id)
+                        }) {
+                            locked_rejected.set(true);
+                            return Err(DocError::InvalidState(
+                                "block is in a locked subtree".into(),
+                            ));
+                        }
+                    }
+                }
                 if database_readonly {
                     // Blocks that were or became database blocks, rows included, so a new or
                     // converted database is refused as well.
@@ -221,6 +248,9 @@ impl PlaygroundView {
                 Ok(())
             },
         );
+        // Release the pre-edit `Arc<PageSnapshot>` immediately so `apply_page_commit` /
+        // `layout_cache` can mutate `self.snapshot` in place (`Arc::strong_count == 1`).
+        drop(pre_snapshot);
         // The directory took the new title before the live pass. Without a commit, give it back.
         let commit = match result {
             Ok(Some(commit)) => commit,
@@ -241,7 +271,9 @@ impl PlaygroundView {
                             "edit produced no output".into(),
                         ))),
                     },
-                    Err(_) if database_rejected.get() => Err(EditRejected::ReadOnly),
+                    Err(_) if database_rejected.get() || locked_rejected.get() => {
+                        Err(EditRejected::ReadOnly)
+                    }
                     Err(err) => Err(EditRejected::Doc(err)),
                 };
             }

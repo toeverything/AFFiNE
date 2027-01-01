@@ -27,7 +27,7 @@ impl PlaygroundView {
                 .editing_spatial_block()
                 .is_some_and(|(_, is_note)| is_note);
         if !(self.mode == PlaygroundMode::Page || in_active_note)
-            || self.is_database_write_readonly()
+            || self.is_database_block_write_readonly(block_id)
             || self.database_record_sheet.is_some()
             || self.has_active_ime_composition(cx)
         {
@@ -116,7 +116,7 @@ impl PlaygroundView {
                 .editing_spatial_block()
                 .is_some_and(|(_, is_note)| is_note);
         if !(self.mode == PlaygroundMode::Page || in_active_note)
-            || self.is_database_write_readonly()
+            || self.is_database_block_write_readonly(block_id)
             || self.database_record_sheet.is_some()
             || self.has_active_ime_composition(cx)
         {

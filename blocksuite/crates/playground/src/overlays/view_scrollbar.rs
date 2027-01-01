@@ -154,7 +154,7 @@ impl PlaygroundView {
                     ui_state,
                     self.flow.database_overflow_tabs(&block_id),
                     self.form_factor,
-                    self.is_database_write_readonly(),
+                    self.is_database_block_write_readonly(&block_id),
                 )
             })
     }

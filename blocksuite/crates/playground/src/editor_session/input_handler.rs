@@ -79,7 +79,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.paste_into_focused_database_cell(&item, cx) {
             return;
         }
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless
@@ -243,6 +243,18 @@ impl EntityInputHandler for PlaygroundView {
         self.input_marked_text_range()
     }
     fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .table_cell
+            .as_ref()
+            .is_some_and(|cell| self.is_block_locked_in_subtree(&cell.block_id))
+        {
+            self.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::DiscardPreedit,
+                Some(w),
+                Some(cx),
+            );
+            return;
+        }
         if self.has_non_text_modal_open()
             || self.has_table_area()
             || (self.table_cell.is_some() && self.table_is_readonly())
@@ -263,6 +275,18 @@ impl EntityInputHandler for PlaygroundView {
             return;
         }
         if self
+            .caption_editor
+            .as_ref()
+            .is_some_and(|c| self.is_block_write_blocked(&c.block_id))
+        {
+            self.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::DiscardPreedit,
+                Some(w),
+                Some(cx),
+            );
+            return;
+        }
+        if self
             .caption_editor_edit(w, cx, |ed| ed.input.unmark())
             .is_some()
         {
@@ -277,7 +301,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.database_authoring_input_edit(w, cx, |a| a.input.unmark()) {
             return;
         }
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless
@@ -297,6 +321,18 @@ impl EntityInputHandler for PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .table_cell
+            .as_ref()
+            .is_some_and(|cell| self.is_block_locked_in_subtree(&cell.block_id))
+        {
+            self.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::DiscardPreedit,
+                Some(w),
+                Some(cx),
+            );
+            return;
+        }
         if self.has_non_text_modal_open()
             || self.has_table_area()
             || (self.table_cell.is_some() && self.table_is_readonly())
@@ -320,6 +356,18 @@ impl EntityInputHandler for PlaygroundView {
             return;
         }
         if self
+            .caption_editor
+            .as_ref()
+            .is_some_and(|c| self.is_block_write_blocked(&c.block_id))
+        {
+            self.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::DiscardPreedit,
+                Some(w),
+                Some(cx),
+            );
+            return;
+        }
+        if self
             .caption_editor_edit(w, cx, |ed| ed.input.replace(r.clone(), text))
             .is_some()
         {
@@ -337,7 +385,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.start_database_cell_edit_with_text(text, w, cx) {
             return;
         }
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless
@@ -386,6 +434,18 @@ impl EntityInputHandler for PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .table_cell
+            .as_ref()
+            .is_some_and(|cell| self.is_block_locked_in_subtree(&cell.block_id))
+        {
+            self.finish_inline_targets(
+                crate::overlays::InlineTargetEnd::DiscardPreedit,
+                Some(w),
+                Some(cx),
+            );
+            return;
+        }
         if self.has_non_text_modal_open()
             || self.has_table_area()
             || (self.table_cell.is_some() && self.table_is_readonly())
@@ -410,7 +470,11 @@ impl EntityInputHandler for PlaygroundView {
         {
             return;
         }
-        if self.caption_editor.is_some() && self.active_mode_readonly() {
+        if self
+            .caption_editor
+            .as_ref()
+            .is_some_and(|c| self.is_block_write_blocked(&c.block_id))
+        {
             self.finish_inline_targets(
                 crate::overlays::InlineTargetEnd::DiscardPreedit,
                 Some(w),
@@ -442,7 +506,7 @@ impl EntityInputHandler for PlaygroundView {
         if self.start_database_cell_edit_with_mark(text, selected.clone(), w, cx) {
             return;
         }
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return;
         }
         if self.mode == crate::PlaygroundMode::Edgeless

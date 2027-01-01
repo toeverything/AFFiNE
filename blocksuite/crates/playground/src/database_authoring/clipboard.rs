@@ -42,7 +42,7 @@ impl PlaygroundView {
             ) {
                 let (plain, html) = TableClipboard::encode(rows);
                 write_text_and_html(plain, html, cx);
-                if key == "x" && !self.is_database_write_readonly() {
+                if key == "x" && !self.is_database_block_write_readonly(block_id) {
                     self.clear_focused_database_cells(block_id, cx);
                 }
             }
@@ -111,7 +111,7 @@ impl PlaygroundView {
         item: &ClipboardItem,
         cx: &mut Context<Self>,
     ) {
-        if self.is_database_write_readonly() {
+        if self.is_database_block_write_readonly(block_id) {
             return;
         }
         let Some(rows) = TableClipboard::from_item(item) else {
@@ -152,6 +152,9 @@ impl PlaygroundView {
     }
 
     fn clear_focused_database_cells(&mut self, block_id: &str, cx: &mut Context<Self>) {
+        if self.is_database_block_write_readonly(block_id) {
+            return;
+        }
         let snap = self.snapshot.clone();
         let Some(data) = snap
             .as_deref()

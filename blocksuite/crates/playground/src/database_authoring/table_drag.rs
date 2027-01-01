@@ -108,7 +108,7 @@ impl PlaygroundView {
         local_y: f32,
         window: &Window,
     ) -> bool {
-        if self.is_database_write_readonly()
+        if self.is_database_block_write_readonly(block_id)
             || self.form_factor.is_touch_form_factor()
             || self.database_record_sheet.is_some()
             || self.database_drag.is_some()
@@ -144,7 +144,7 @@ impl PlaygroundView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_database_write_readonly()
+        if self.is_database_block_write_readonly(block_id)
             || self.form_factor.is_touch_form_factor()
             || self.database_record_sheet.is_some()
             || self.database_drag.is_some()
@@ -339,6 +339,9 @@ impl PlaygroundView {
         else {
             return true;
         };
+        if self.is_database_block_write_readonly(&drag.block_id) {
+            return true;
+        }
         let offset_at = self.utc_offset_resolver();
         let before_sv = self.page().and_then(|p| p.encode_state_vector_v1().ok());
         let mutated = {

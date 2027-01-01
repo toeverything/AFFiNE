@@ -22,6 +22,18 @@ impl PlaygroundView {
         f: impl FnOnce(&mut AnchoredInlineInput) -> Option<TextSplice>,
     ) -> bool {
         let edit_ms = (self.now_ms(cx) as u64).max(1);
+        let Some((block_id, is_inline_search)) = self
+            .database_input
+            .as_ref()
+            .map(|s| (s.target.block_id().to_owned(), s.target.is_inline_search()))
+        else {
+            return false;
+        };
+        if !is_inline_search && self.is_database_block_write_readonly(&block_id) {
+            self.database_input = None;
+            cx.notify();
+            return false;
+        }
         let Some(session) = self.database_input.as_mut() else {
             return false;
         };
@@ -211,7 +223,10 @@ impl PlaygroundView {
         let Some(block_id) = self.active_database_authoring_block() else {
             return false;
         };
-        if !self.database_navigation_ready(&block_id) || !self.is_database_table_view(&block_id) {
+        if self.is_database_block_write_readonly(&block_id)
+            || !self.database_navigation_ready(&block_id)
+            || !self.is_database_table_view(&block_id)
+        {
             return false;
         }
         let ui = self.flow.database_state.state_for(&block_id);
@@ -297,7 +312,7 @@ impl PlaygroundView {
                 s
             }
         };
-        if !self.is_database_write_readonly() {
+        if !self.is_database_block_write_readonly(&block_id) {
             let now_ms = cx
                 .as_ref()
                 .map(|c| self.now_ms(c) as u64)

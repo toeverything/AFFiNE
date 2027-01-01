@@ -699,6 +699,9 @@ impl PlaygroundView {
                 .or_else(|| db_data.views.first())
                 .cloned();
             if let Some(view) = view {
+                if self.is_database_block_write_readonly(&block_id) {
+                    return true;
+                }
                 let before_sv = self.page().and_then(|p| p.encode_state_vector_v1().ok());
                 let mutated = {
                     let Some(page) = self

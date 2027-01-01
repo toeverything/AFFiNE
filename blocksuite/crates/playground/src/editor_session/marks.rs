@@ -45,7 +45,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         let Some(sel) = self.editor.selection.clone() else {
@@ -127,7 +127,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         let (Some(snapshot), Some(layout)) = (self.snapshot.clone(), self.flow_layout()) else {

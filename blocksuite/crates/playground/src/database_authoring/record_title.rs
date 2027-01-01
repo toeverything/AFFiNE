@@ -46,9 +46,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_database_write_readonly() {
-            return;
-        }
         let Some((block_id, row_id)) = self
             .database_record_sheet
             .as_ref()
@@ -56,6 +53,9 @@ impl PlaygroundView {
         else {
             return;
         };
+        if self.is_database_block_write_readonly(&block_id) {
+            return;
+        }
         if !self.record_title_editing() {
             self.finish_record_edit(Some(window), cx);
             let row_exists = self
@@ -181,9 +181,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_database_write_readonly() || self.record_title_editing() {
-            return false;
-        }
         let Some((block_id, row_id)) = self
             .database_record_sheet
             .as_ref()
@@ -192,6 +189,9 @@ impl PlaygroundView {
         else {
             return false;
         };
+        if self.is_database_block_write_readonly(&block_id) || self.record_title_editing() {
+            return false;
+        }
         let Some((lx, ly)) =
             self.database_block_local_coords(&block_id, f32::from(pos.x), f32::from(pos.y), window)
         else {

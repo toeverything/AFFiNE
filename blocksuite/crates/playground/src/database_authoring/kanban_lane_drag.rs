@@ -271,6 +271,9 @@ impl PlaygroundView {
         if descending {
             keys.reverse();
         }
+        if self.is_database_block_write_readonly(&drag.block_id) {
+            return false;
+        }
         let before_sv = self.page().and_then(|p| p.encode_state_vector_v1().ok());
         let committed = self
             .page_id

@@ -172,7 +172,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(false);
         }
         let Some(sel) = self.editor.selection.clone() else {
@@ -252,7 +252,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(false);
         }
         let Some(snapshot) = self.snapshot.clone() else {
@@ -397,7 +397,7 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult<bool> {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(false);
         }
         use blocksuite_playground_doc::read::{BlockNode, slot_after_collapsed_heading};
@@ -549,7 +549,7 @@ impl PlaygroundView {
     }
 
     pub(crate) fn open_link_bar_from_toolbar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.active_mode_readonly() {
+        if self.is_editor_write_blocked() {
             return;
         }
         self.open_link_bar_shortcut(w, cx);

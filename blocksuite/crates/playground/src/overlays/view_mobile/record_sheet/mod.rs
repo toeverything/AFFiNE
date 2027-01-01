@@ -270,7 +270,7 @@ impl PlaygroundView {
         let border = if is_desktop_peek { 1.0_f32 } else { 0.0_f32 };
         let hidden_toggle_h = if is_desktop_peek { 36.0_f32 } else { 44.0_f32 };
         let add_row_h = if is_desktop_peek { 34.0_f32 } else { 44.0_f32 };
-        let readonly = self.is_database_write_readonly();
+        let readonly = self.is_database_block_write_readonly(&sheet.block_id);
         let close_sz = if is_desktop_peek { 28.0_f32 } else { 44.0_f32 };
         let sheet_w = if is_phone {
             win_w.max(280.0)
