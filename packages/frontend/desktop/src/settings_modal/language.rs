@@ -65,11 +65,13 @@ fn select_language(
     state: &Entity<LanguageMenuState>,
     code: &'static str,
     scroll: &ScrollRegion,
+    window: &mut Window,
     app: &mut App,
 ) {
     let mut highlight = language_index(code);
     let _ = shell.update(app, |view, cx| {
         let saved = view.set_display_language(code, cx);
+        view.sync_root_layout_direction(window);
         highlight = language_index(&saved);
     });
     scroll.reset();
@@ -169,7 +171,14 @@ pub(super) fn selector(
                     key_stop.reveal(window);
                     let idx = key_state.read(app).highlight;
                     if let Some(lang) = key_languages.get(idx) {
-                        select_language(&key_shell, &key_state, lang.code(), &key_scroll, app);
+                        select_language(
+                            &key_shell,
+                            &key_state,
+                            lang.code(),
+                            &key_scroll,
+                            window,
+                            app,
+                        );
                     }
                 }
                 (false, "enter" | "space" | "down") => {
@@ -256,8 +265,8 @@ pub(super) fn selector(
                     .hover(move |style| style.bg(palette.hover_color))
                     .text_size(px(12.0))
                     .text_color(palette.text_primary)
-                    .on_click(move |_, _, app| {
-                        select_language(&pick_shell, &pick_state, code, &pick_scroll, app);
+                    .on_click(move |_, window, app| {
+                        select_language(&pick_shell, &pick_state, code, &pick_scroll, window, app);
                     })
                     .child(div().min_w_0().truncate().child(lang.original_name()))
                     .children(selected.then(|| {
@@ -549,5 +558,70 @@ mod tests {
             });
             app.click(TRIGGER);
         }
+    }
+
+    #[test]
+    fn rtl_language_startup_and_dynamic_toggle_sync_window_root_layout_direction() {
+        // 1. Startup with persisted RTL locale sets window root direction to RTL on first frame.
+        let rtl_app = Workbench::new("ar", ThemeMode::Light);
+        rtl_app.inspect(|_, window, _| {
+            assert_eq!(
+                window.root_layout_direction(),
+                ui::Direction::Rtl,
+                "starting with Arabic locale must set root layout direction to RTL"
+            );
+        });
+
+        // 2. Dynamic toggle from LTR -> RTL -> LTR via Settings language selector.
+        let app = Workbench::new("en", ThemeMode::Light);
+        app.inspect(|_, window, _| {
+            assert_eq!(window.root_layout_direction(), ui::Direction::Ltr);
+        });
+        for (code, expected) in [
+            ("ar", ui::Direction::Rtl),
+            ("en", ui::Direction::Ltr),
+            ("fa", ui::Direction::Rtl),
+            ("en", ui::Direction::Ltr),
+        ] {
+            app.click(TRIGGER);
+            let index = language_index(code);
+            app.key("home");
+            for _ in 0..index {
+                app.key("down");
+            }
+            app.key("enter");
+            app.inspect(|shell, window, _| {
+                assert_eq!(shell.state().display_language, code);
+                assert_eq!(
+                    window.root_layout_direction(),
+                    expected,
+                    "selecting {code} in Settings must update root layout direction to {expected:?}"
+                );
+            });
+        }
+
+        // 3. Programmatic set_display_language (e.g. QuickSearch without window) syncs on render.
+        app.app.update(|cx| {
+            app.handle
+                .update(cx, |view, _, cx| {
+                    view.set_display_language("ur", cx);
+                })
+                .expect("set Urdu");
+        });
+        app.frame();
+        app.inspect(|_, window, _| {
+            assert_eq!(window.root_layout_direction(), ui::Direction::Rtl);
+        });
+        app.app.update(|cx| {
+            app.handle
+                .update(cx, |view, _, cx| {
+                    view.set_display_language("en", cx);
+                })
+                .expect("restore English");
+        });
+        app.frame();
+        app.inspect(|_, window, _| {
+            assert_eq!(window.root_layout_direction(), ui::Direction::Ltr);
+        });
     }
 }

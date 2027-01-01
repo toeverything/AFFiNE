@@ -237,7 +237,11 @@ impl EditorCx {
                 return;
             }
             shell.sync_editors(cx);
-            shell.state.save_collection_editor();
+            if shell.state.save_collection_editor_outcome()
+                == crate::state::CollectionSaveOutcome::Saved
+            {
+                shell.flush_persistence();
+            }
             cx.notify();
         });
     }

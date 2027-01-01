@@ -145,6 +145,7 @@ pub struct DesktopShellView {
     pub(crate) notifications: notifications::DesktopNotificationHost,
     pub(crate) illustrations: crate::views_extra::illustrations::SharedIllustrations,
     pub(crate) hide_split_folder_warning: bool,
+    applied_layout_direction: Option<ui::Direction>,
 }
 
 impl DesktopShellView {
@@ -229,6 +230,11 @@ impl DesktopShellView {
             notifications: Default::default(),
             illustrations: std::rc::Rc::default(),
             hide_split_folder_warning: false,
+            applied_layout_direction: if locale.is_rtl() {
+                None
+            } else {
+                Some(ui::Direction::Ltr)
+            },
         }
     }
 

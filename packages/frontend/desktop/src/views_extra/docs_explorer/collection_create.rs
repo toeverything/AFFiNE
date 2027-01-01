@@ -115,7 +115,10 @@ impl Controls {
                 };
                 shell.sync_editors(cx);
                 shell.state.split.focus_pane(index);
-                shell.state.create_new_doc(mode);
+                let doc_id = shell.state.create_new_doc(mode);
+                if !doc_id.is_empty() {
+                    shell.flush_persistence();
+                }
                 cx.notify();
             });
         }
@@ -143,7 +146,10 @@ impl Controls {
                 shell.sync_editors(cx);
                 shell.state.split.focus_pane(index);
                 let doc_id = shell.state.create_new_doc(mode);
-                super::update_tag(&mut shell.state, &doc_id, &tag_id, true);
+                if !doc_id.is_empty() {
+                    super::update_tag(&mut shell.state, &doc_id, &tag_id, true);
+                    shell.flush_persistence();
+                }
                 cx.notify();
             });
         }
@@ -287,4 +293,236 @@ pub(super) fn render(
         (palette, viewport),
         (&dismiss, false),
     ))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::rc::Rc;
+
+    use ui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+    use ui_tokens::ThemeMode;
+
+    use super::super::tests::ExplorerTestLocalStore;
+    use crate::{DesktopAppState, DesktopRoute, editor_host::tests::open_test_shell};
+
+    #[test]
+    fn collection_editor_save_and_explorer_new_doc_flush_persistence_without_frame_and_keep_modal_on_failure()
+     {
+        const NOW_MS: i64 = 1_796_385_600_000;
+        let local = Rc::new(ExplorerTestLocalStore::default());
+
+        let stored = local.docs.borrow().clone();
+        let (state, sessions) =
+            DesktopAppState::open_local(&stored, ThemeMode::Light, "2026-12-04", NOW_MS)
+                .expect("open local");
+        let (_platform, app, handle, window) = open_test_shell(state, 1280, 800);
+
+        let click_without_frame = |id: &str| {
+            let bounds = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, _| {
+                        window.frame_snapshot().elements[id].bounds
+                    })
+                    .expect("snapshot bounds")
+            });
+            let pos = point(
+                ui::px(bounds.x + bounds.width / 2.0),
+                ui::px(bounds.y + bounds.height / 2.0),
+            );
+            window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        };
+
+        let (col_id, tag_id) = app.update(|cx| {
+            handle
+                .update(cx, |s, _, cx| {
+                    s.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    assert!(s.state.store.create_collection("Alpha"));
+                    let col_id = s
+                        .state
+                        .store
+                        .collections
+                        .last()
+                        .expect("collection")
+                        .id
+                        .clone();
+                    assert!(s.state.store.create_tag("Urgent"));
+                    let tag_id = s
+                        .state
+                        .store
+                        .views()
+                        .tags
+                        .last()
+                        .expect("tag")
+                        .definition
+                        .id
+                        .clone();
+                    s.flush_persistence();
+                    assert!(s.state.open_collection_editor(&col_id, None));
+                    cx.notify();
+                    (col_id, tag_id)
+                })
+                .expect("setup")
+        });
+        window.request_frame();
+
+        // 0. Saving an unchanged collection (A -> A) closes the modal without rewriting disk.
+        let writes_before = local
+            .docs
+            .borrow()
+            .values()
+            .flatten()
+            .map(|(_, v)| v.len())
+            .sum::<usize>();
+        click_without_frame("desktop.collection_editor.save");
+        app.update(|cx| {
+            handle
+                .update(cx, |s, _, cx| {
+                    assert!(
+                        s.state.collection_editor.is_none(),
+                        "unchanged A -> A save must close the collection editor modal"
+                    );
+                    assert!(s.state.open_collection_editor(&col_id, None));
+                    s.state.collection_editor.as_mut().unwrap().value.name = "Beta".into();
+                    cx.notify();
+                })
+                .expect("check unchanged save");
+        });
+        let writes_after_unchanged = local
+            .docs
+            .borrow()
+            .values()
+            .flatten()
+            .map(|(_, v)| v.len())
+            .sum::<usize>();
+        assert_eq!(
+            writes_after_unchanged, writes_before,
+            "unchanged A -> A save must not rewrite persistence"
+        );
+        window.request_frame();
+
+        // 1. Clicking Save in collection editor (A -> B) must flush immediately without waiting
+        //    for another render frame.
+        click_without_frame("desktop.collection_editor.save");
+        app.update(|cx| {
+            handle
+                .update(cx, |s, _, _| {
+                    assert!(s.state.collection_editor.is_none());
+                })
+                .expect("check closed");
+        });
+        let (reopened, _) = DesktopAppState::open_local(
+            &local.docs.borrow().clone(),
+            ThemeMode::Light,
+            "2026-12-04",
+            NOW_MS,
+        )
+        .expect("reopen after collection save");
+        assert_eq!(
+            reopened
+                .store
+                .collections
+                .iter()
+                .find(|c| c.id == col_id)
+                .map(|c| c.name.as_str()),
+            Some("Beta"),
+            "collection editor Save must flush persistence immediately without a subsequent frame"
+        );
+
+        // 2. If the collection no longer exists (deleted concurrently), Save must keep the modal
+        //    open and preserve the user's draft instead of silently closing it.
+        app.update(|cx| {
+            handle
+                .update(cx, |s, _, cx| {
+                    assert!(s.state.open_collection_editor(&col_id, None));
+                    s.state.collection_editor.as_mut().unwrap().value.name = "Gamma".into();
+                    assert!(s.state.store.delete_collection(&col_id));
+                    cx.notify();
+                })
+                .expect("setup failed save");
+        });
+        window.request_frame();
+        click_without_frame("desktop.collection_editor.save");
+        let docs_before = app.update(|cx| {
+            handle
+                .update(cx, |s, _, cx| {
+                    assert_eq!(
+                        s.state
+                            .collection_editor
+                            .as_ref()
+                            .map(|e| e.value.name.as_str()),
+                        Some("Gamma"),
+                        "failed save_collection_editor must keep the modal open and preserve draft"
+                    );
+                    s.state.collection_editor = None;
+                    s.state.navigate_active_pane(DesktopRoute::AllDocs);
+                    s.flush_persistence();
+                    cx.notify();
+                    s.state.store.visible_docs().len()
+                })
+                .expect("check failed save")
+        });
+        window.request_frame();
+
+        // 3. Clicking `New doc` in AllDocs (`collection_create.rs::create_doc`) must flush
+        //    persistence immediately without a subsequent frame.
+        click_without_frame("desktop.explorer.new_doc");
+        let (reopened, _) = DesktopAppState::open_local(
+            &local.docs.borrow().clone(),
+            ThemeMode::Light,
+            "2026-12-04",
+            NOW_MS,
+        )
+        .expect("reopen after create_doc");
+        assert_eq!(
+            reopened.store.visible_docs().len(),
+            docs_before + 1,
+            "collection_create::create_doc must flush persistence immediately without a frame"
+        );
+
+        // 4. Clicking `New doc` in an empty Tag view (`collection_create.rs::new_doc_with_tag`)
+        //    must flush both the created doc and its tag immediately without a subsequent frame.
+        app.update(|cx| {
+            handle
+                .update(cx, |s, _, cx| {
+                    s.state
+                        .navigate_active_pane(DesktopRoute::Tag(tag_id.clone()));
+                    cx.notify();
+                })
+                .expect("navigate tag");
+        });
+        window.request_frame();
+        click_without_frame("desktop.explorer.tag.new_doc");
+        let (reopened, _) = DesktopAppState::open_local(
+            &local.docs.borrow().clone(),
+            ThemeMode::Light,
+            "2026-12-04",
+            NOW_MS,
+        )
+        .expect("reopen after new_doc_with_tag");
+        assert_eq!(
+            reopened.store.visible_docs().len(),
+            docs_before + 2,
+            "collection_create::new_doc_with_tag must flush the new doc immediately"
+        );
+        assert!(
+            reopened
+                .store
+                .visible_docs()
+                .iter()
+                .any(|doc| doc.tags.contains(&tag_id)),
+            "collection_create::new_doc_with_tag must flush the doc's tag immediately"
+        );
+    }
 }

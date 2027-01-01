@@ -294,6 +294,18 @@ impl DesktopShellView {
         true
     }
 
+    pub(crate) fn sync_root_layout_direction(&mut self, window: &mut ui::Window) {
+        let direction = if self.state.locale().is_rtl() {
+            ui::Direction::Rtl
+        } else {
+            ui::Direction::Ltr
+        };
+        if self.applied_layout_direction != Some(direction) {
+            self.applied_layout_direction = Some(direction);
+            window.set_root_layout_direction(direction);
+        }
+    }
+
     pub(crate) fn set_display_language(
         &mut self,
         code: &str,
@@ -302,6 +314,7 @@ impl DesktopShellView {
         let canonical = save_language_to(self.state.prefs_path.as_deref(), code);
         if self.state.display_language != canonical {
             self.state.display_language = canonical.clone();
+            self.applied_layout_direction = None;
             #[cfg(target_arch = "wasm32")]
             crate::wasm_entry::language_pools::request_language_pools(ui_i18n::Locale::parse(
                 &canonical,

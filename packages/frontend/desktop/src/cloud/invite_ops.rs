@@ -64,6 +64,9 @@ impl DesktopShellView {
     }
 
     pub fn start_sign_in_for_invite(&mut self, cx: &mut Context<Self>) {
+        if self.cloud.busy {
+            return;
+        }
         let Some(invite) = self.collab.invite.take() else {
             return;
         };

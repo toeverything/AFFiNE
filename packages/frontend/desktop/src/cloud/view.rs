@@ -745,7 +745,7 @@ pub(crate) fn action_button_with(
         .flex()
         .items_center()
         .justify_center()
-        .when(disabled, |el| el.opacity(0.55))
+        .when(disabled, |el| el.opacity(0.55).cursor_default())
         .when(!disabled, |el| {
             el.tab_index(0).cursor_pointer().hover(move |style| {
                 style.bg(if primary {

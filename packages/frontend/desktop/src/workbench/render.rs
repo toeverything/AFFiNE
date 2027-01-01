@@ -26,6 +26,7 @@ impl Render for DesktopShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         shell_splice_tests::record_render();
+        self.sync_root_layout_direction(window);
         self.settings_tab_inputs = None;
         self.contributions
             .confirm

@@ -19,6 +19,7 @@ mod doc_actions;
 mod doc_width;
 mod editor_settings;
 mod modals;
+pub(crate) use modals::CollectionSaveOutcome;
 mod navigation_scope;
 mod peek;
 #[cfg(test)]

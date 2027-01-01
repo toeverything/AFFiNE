@@ -398,6 +398,13 @@ impl DesktopShellView {
     /// Take an `Escape` for the open panel while the focus is outside it: close the panel and
     /// focus its editor again, which keeps its selection. An editor that composes keeps the
     /// key, and a focus inside the panel gets it first.
+    pub(crate) fn has_focused_anchored_panel(&self, window: &Window, cx: &App) -> bool {
+        self.contributions
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.focus.contains_focused(window, cx))
+    }
+
     pub(crate) fn take_panel_escape(
         &mut self,
         window: &mut Window,

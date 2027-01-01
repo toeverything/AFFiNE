@@ -5,6 +5,17 @@ use affine_i18n::Key;
 use super::{CollectionEditor, DesktopAppState, DesktopModal, DocInspectorTab};
 use crate::split_view::DesktopRoute;
 
+/// Result of attempting to save the open collection editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollectionSaveOutcome {
+    /// Changes were written to the store and the editor was closed.
+    Saved,
+    /// The collection still exists in the store with identical values; closed without rewriting.
+    Unchanged,
+    /// Save failed (readonly, blank name, missing collection, or store rejected update).
+    Failed,
+}
+
 impl DesktopAppState {
     pub fn open_quick_search(&mut self) {
         self.modal = None;
@@ -59,20 +70,41 @@ impl DesktopAppState {
         true
     }
 
-    /// Write the edited collection and close the dialog. A blank name keeps it open.
-    pub fn save_collection_editor(&mut self) -> bool {
+    /// Write the edited collection and close the dialog, distinguishing unchanged saves from
+    /// genuine failures (readonly, blank name, deleted collection, or rejected write).
+    pub(crate) fn save_collection_editor_outcome(&mut self) -> CollectionSaveOutcome {
         if self.store.is_readonly_sqlite() {
             self.collection_editor = None;
-            return false;
+            return CollectionSaveOutcome::Failed;
         }
-        match self.collection_editor.take() {
-            Some(editor) if editor.value.name.trim().is_empty() => {
-                self.collection_editor = Some(editor);
-                false
-            }
-            Some(editor) => self.store.update_collection(editor.value),
-            None => false,
+        let Some(editor) = self.collection_editor.take() else {
+            return CollectionSaveOutcome::Failed;
+        };
+        if editor.value.name.trim().is_empty() {
+            self.collection_editor = Some(editor);
+            return CollectionSaveOutcome::Failed;
         }
+        let Some(current) = self.store.collection_record(&editor.value.id) else {
+            self.collection_editor = Some(editor);
+            return CollectionSaveOutcome::Failed;
+        };
+        if current == editor.value {
+            return CollectionSaveOutcome::Unchanged;
+        }
+        if self.store.update_collection(editor.value.clone()) {
+            CollectionSaveOutcome::Saved
+        } else {
+            self.collection_editor = Some(editor);
+            CollectionSaveOutcome::Failed
+        }
+    }
+
+    /// Write the edited collection and close the dialog. A blank name or failed write keeps it open.
+    pub fn save_collection_editor(&mut self) -> bool {
+        matches!(
+            self.save_collection_editor_outcome(),
+            CollectionSaveOutcome::Saved | CollectionSaveOutcome::Unchanged
+        )
     }
 
     pub fn toggle_inspector(&mut self) {

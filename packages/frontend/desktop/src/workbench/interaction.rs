@@ -191,14 +191,30 @@ impl DesktopShellView {
                 window.prevent_default();
                 cx.stop_propagation();
             }
-        } else if self.docked_sidebar_open.is_some()
+        } else if workbench_escape
+            && event.keystroke.modifiers.number_of_modifiers() == 0
+            && !DismissStack::has_active_layer(window, cx)
+            && !self.has_open_shell_overlay()
+            && self.state.sidebar.popup.is_none()
+            && !self.has_focused_anchored_panel(window, cx)
+            && self.docked_sidebar_open.is_some()
             && self.state.sidebar.open
-            && event.keystroke.key == "escape"
         {
-            self.state.sidebar.open = false;
-            window.prevent_default();
-            cx.stop_propagation();
-            cx.notify();
+            let editor_composing = self
+                .editor_host
+                .pane_entity(self.state.split.active().id)
+                .is_some_and(|editor| {
+                    use ui::EntityInputHandler as _;
+                    editor.update(cx, |editor, cx| {
+                        editor.marked_text_range(window, cx).is_some()
+                    })
+                });
+            if !editor_composing {
+                self.state.sidebar.open = false;
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+            }
         }
     }
 
@@ -859,6 +875,192 @@ mod tests {
             assert!(view.close_view(window, cx));
             assert!(!view.state.peek_view.is_open());
             assert_eq!(view.state.split.panes[0].tabs.len(), 2);
+        });
+    }
+
+    #[test]
+    fn compact_sidebar_escape_respects_higher_overlays_modifiers_and_ime() {
+        use affine_client::remote::InviteToken;
+        use affine_store::CanonicalOrigin;
+
+        // Compact viewport (< 768px) puts the sidebar into drawer mode (`docked_sidebar_open = Some`).
+        let app = crate::workbench::interaction_tests::Workbench::new(600, 800);
+        app.shell(|view, _, cx| {
+            view.state.sidebar.open = true;
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.shell(|view, _, _| {
+            assert!(view.docked_sidebar_open.is_some());
+            assert!(view.state.sidebar.open);
+        });
+
+        // 1. Higher DismissStack modal (invite modal) must absorb Escape without closing the
+        //    underlying compact sidebar drawer.
+        let origin: CanonicalOrigin = "https://example.com".parse().expect("origin");
+        app.shell(|view, _, cx| {
+            view.open_invite(origin, InviteToken::new("compact-esc"), cx);
+        });
+        app.window.request_frame();
+        app.key("escape");
+        app.shell(|view, _, _| {
+            assert!(
+                view.collab.invite.is_none(),
+                "Escape closes top invite modal"
+            );
+            assert!(
+                view.state.sidebar.open,
+                "Escape closing a higher modal must not penetrate to compact sidebar"
+            );
+        });
+
+        // 2. Modified Escape (Shift+Escape) must not close the compact sidebar drawer.
+        app.key("shift-escape");
+        app.shell(|view, _, _| {
+            assert!(
+                view.state.sidebar.open,
+                "Shift+Escape must not close compact sidebar drawer"
+            );
+        });
+
+        // 3. Active IME composition in the editor must not close the compact sidebar drawer.
+        app.shell(|view, window, cx| {
+            use blocksuite_playground_doc::read::BlockContent;
+            use playground::editor_session::{DocPoint, DocumentSelection};
+            use ui::EntityInputHandler as _;
+
+            let pane_id = view.state.split.active().id;
+            let editor = view
+                .editor_host
+                .pane_entity(pane_id)
+                .expect("active editor");
+            editor.update(cx, |editor, cx| {
+                let block = editor
+                    .page_snapshot()
+                    .expect("page snapshot")
+                    .root
+                    .as_ref()
+                    .expect("page root")
+                    .walk()
+                    .find(|block| matches!(&block.content, BlockContent::Paragraph { .. }))
+                    .expect("paragraph block")
+                    .id
+                    .clone();
+                editor.select_document_range(
+                    DocumentSelection {
+                        anchor: DocPoint::new(&block, 0),
+                        focus: DocPoint::new(&block, 0),
+                    },
+                    window,
+                    cx,
+                );
+                editor.replace_and_mark_text_in_range(None, "中", None, window, cx);
+                assert!(
+                    editor.marked_text_range(window, cx).is_some(),
+                    "editor IME composition must be active before Escape"
+                );
+            });
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.key("escape");
+        app.shell(|view, window, cx| {
+            use ui::EntityInputHandler as _;
+            assert!(
+                view.state.sidebar.open,
+                "Escape during editor IME composition must not close compact sidebar drawer"
+            );
+            let pane_id = view.state.split.active().id;
+            let editor = view
+                .editor_host
+                .pane_entity(pane_id)
+                .expect("active editor");
+            editor.update(cx, |editor, cx| editor.unmark_text(window, cx));
+            cx.notify();
+        });
+        app.window.request_frame();
+
+        // 4. Sidebar rename popup with active IME composition in compact drawer:
+        //    1st Escape cancels IME only (popup & drawer stay open),
+        //    2nd Escape closes popup (drawer stays open),
+        //    3rd Escape closes compact sidebar drawer.
+        app.shell(|view, _, cx| {
+            assert!(view.state.store.create_tag("CompactTag"));
+            let tag_id = view
+                .state
+                .store
+                .views()
+                .tags
+                .last()
+                .expect("tag")
+                .definition
+                .id
+                .clone();
+            view.state.sidebar.popup =
+                Some(crate::sidebar::Popup::Tree(crate::sidebar::TreeMenu::new(
+                    crate::sidebar::TreeTarget::Group {
+                        route: crate::DesktopRoute::Tag(tag_id),
+                        in_favorites: false,
+                    },
+                    ui::point(ui::px(120.0), ui::px(120.0)),
+                    &view.state,
+                )));
+            cx.notify();
+        });
+        app.window.request_frame();
+        app.click("desktop.sidebar.tree_menu.rename");
+        app.window.request_frame();
+        {
+            use ui::PlatformWindow as _;
+            let mut w = app.window.clone();
+            let mut input = w
+                .take_input_handler()
+                .expect("sidebar rename input handler");
+            input.replace_and_mark_text_in_range(None, "中", None);
+            assert!(input.marked_text_range().is_some());
+            w.set_input_handler(input);
+        }
+        app.window.request_frame();
+        app.shell(|view, _, cx| {
+            assert!(
+                !view.state.sidebar.popup_takes_escape(cx),
+                "composing rename input must suppress popup_takes_escape"
+            );
+        });
+        app.key("escape");
+        app.shell(|view, _, cx| {
+            assert!(
+                view.state.sidebar.popup.is_some(),
+                "1st Escape during sidebar rename IME must keep popup open"
+            );
+            assert!(
+                view.state.sidebar.open,
+                "1st Escape during sidebar rename IME must not close compact sidebar drawer"
+            );
+            assert!(
+                view.state.sidebar.popup_takes_escape(cx),
+                "1st Escape must cancel sidebar rename IME composition"
+            );
+        });
+        app.key("escape");
+        app.shell(|view, _, _| {
+            assert!(
+                view.state.sidebar.popup.is_none(),
+                "2nd Escape must close sidebar rename popup"
+            );
+            assert!(
+                view.state.sidebar.open,
+                "2nd Escape closing sidebar popup must keep compact sidebar drawer open"
+            );
+        });
+
+        // 5. Bare Escape with no higher overlay, no popup, and no IME closes compact drawer.
+        app.key("escape");
+        app.shell(|view, _, _| {
+            assert!(
+                !view.state.sidebar.open,
+                "bare Escape with no higher overlay must close compact sidebar drawer"
+            );
         });
     }
 }
