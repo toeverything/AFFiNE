@@ -4,6 +4,7 @@ import {
   type BlockNotionHtmlAdapterMatcher,
   FetchUtils,
   HastUtils,
+  safeDecodePathReference,
 } from '@blocksuite/affine-shared/adapters';
 import { getFilenameFromContentDisposition } from '@blocksuite/affine-shared/utils';
 import { sha } from '@blocksuite/global/utils';
@@ -49,7 +50,7 @@ export const attachmentBlockNotionHtmlAdapterMatcher: BlockNotionHtmlAdapterMatc
             while (embededURLSplit.length > 0) {
               const key = assets
                 .getPathBlobIdMap()
-                .get(decodeURIComponent(embededURLSplit.join('/')));
+                .get(safeDecodePathReference(embededURLSplit.join('/')));
               if (key) {
                 blobId = key;
                 break;

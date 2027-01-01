@@ -671,6 +671,36 @@ Hello world
     ).toBe(false);
   });
 
+  test('imports markdown zip images with a percent sign in the file name', async () => {
+    const schema = new Schema().register(AffineSchemas);
+    const collection = new TestWorkspace();
+    collection.storeExtensions = testStoreExtensions;
+    collection.meta.initialize();
+
+    const imported = zipFixture({
+      'sale.md': '![sale](images/50%.png)',
+      'other.md': 'other body',
+      'images/50%.png': new Uint8Array([137, 80, 78, 71]),
+    });
+
+    const { docIds, batch } = await commitPlannedImport(
+      collection,
+      schema,
+      await MarkdownTransformer.planMarkdownZip({
+        collection,
+        schema,
+        imported,
+        extensions: testStoreExtensions,
+      })
+    );
+
+    expect(docIds).toHaveLength(2);
+    expect(batch.blobs).toHaveLength(1);
+    expect(JSON.stringify(noteSnapshotByTitle(collection, 'sale'))).toContain(
+      `"sourceId":"${batch.blobs[0].blobId}"`
+    );
+  });
+
   test('imports notion markdown zip relative doc links as linked pages', async () => {
     const schema = new Schema().register(AffineSchemas);
     const collection = new TestWorkspace();
@@ -949,6 +979,42 @@ Hello world
     expect(result.pageIds).toContain(
       folderChild(projectNode, 'Nested')?.pageId
     );
+  });
+
+  test('imports notion html zip with a link that is not valid percent-encoded UTF-8', async () => {
+    const schema = new Schema().register(AffineSchemas);
+    const collection = new TestWorkspace();
+    collection.storeExtensions = testStoreExtensions;
+    collection.meta.initialize();
+
+    const link = 'https://example.com/search?q=caf%E9';
+    const page = (body: string) =>
+      `<html><body><div class="page-body"><p id="33333333-3333-3333-3333-333333333333" class="">${body}</p></div></body></html>`;
+    const imported = zipFixture({
+      'Export/Links.html': page(`<a href="${link}">search</a>`),
+      'Export/Other.html': page('Other body'),
+    });
+
+    const { pageIds } = await commitPlannedImport(
+      collection,
+      schema,
+      await NotionHtmlTransformer.planNotionHtmlZip({
+        collection,
+        schema,
+        imported,
+        extensions: testStoreExtensions,
+      })
+    );
+
+    expect(pageIds).toHaveLength(2);
+    const deltas = pageIds.flatMap(pageId =>
+      collectSnapshotDeltas(
+        exportSnapshot(collection.getDoc(pageId)!.getStore({ id: pageId }))
+          .blocks
+      )
+    );
+    expect(deltas).toContainEqual({ insert: 'search', attributes: { link } });
+    expect(deltas).toContainEqual({ insert: 'Other body' });
   });
 
   test('imports bear backup golden baseline', async () => {
