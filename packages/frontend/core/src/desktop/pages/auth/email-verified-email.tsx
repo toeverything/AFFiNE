@@ -16,32 +16,31 @@ export const ConfirmVerifiedEmail: FC<{
 }> = ({ onOpenAffine }) => {
   const t = useI18n();
   const graphqlService = useService(GraphQLService);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<UserFriendlyError | null>(null);
   const [searchParams] = useSearchParams();
   const navigateHelper = useNavigateHelper();
 
   useEffect(() => {
-    (async () => {
-      const token = searchParams.get('token') ?? '';
-      setIsLoading(true);
-      await graphqlService
-        .gql({
-          query: verifyEmailMutation,
-          variables: {
-            token: token,
-          },
-        })
-        .catch(error => {
-          const userFriendlyError = UserFriendlyError.fromAny(error);
-          if (userFriendlyError.is('INVALID_EMAIL_TOKEN')) {
-            return navigateHelper.jumpToExpired();
-          }
-          throw error;
-        });
-    })().catch(err => {
-      // TODO(@eyhn): Add error handling
-      console.error(err);
-    });
+    graphqlService
+      .gql({
+        query: verifyEmailMutation,
+        variables: {
+          token: searchParams.get('token') ?? '',
+        },
+      })
+      .then(() => setIsLoading(false))
+      .catch(err => {
+        const userFriendlyError = UserFriendlyError.fromAny(err);
+        if (userFriendlyError.is('INVALID_EMAIL_TOKEN')) {
+          return navigateHelper.jumpToExpired();
+        }
+        console.error(err);
+        setError(userFriendlyError);
+        setIsLoading(false);
+        return;
+      })
+      .catch(console.error);
   }, [graphqlService, navigateHelper, searchParams]);
 
   if (isLoading) {
@@ -50,8 +49,16 @@ export const ConfirmVerifiedEmail: FC<{
 
   return (
     <AuthPageContainer
-      title={t['com.affine.auth.change.email.page.success.title']()}
-      subtitle={t['com.affine.auth.change.email.page.success.subtitle']()}
+      title={
+        error
+          ? t['com.affine.error.unexpected-error.title']()
+          : t['com.affine.auth.change.email.page.success.title']()
+      }
+      subtitle={
+        error
+          ? t[`error.${error.name}`](error.data)
+          : t['com.affine.auth.change.email.page.success.subtitle']()
+      }
     >
       <Button variant="primary" size="large" onClick={onOpenAffine}>
         {t['com.affine.auth.open.affine']()}
