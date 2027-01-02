@@ -62,6 +62,7 @@ struct MountedEditor {
     last_synced_store_sv: Vec<u8>,
     last_seen_view_rev: u64,
     last_seen_view_sv: Vec<u8>,
+    has_unapplied_local_edits: bool,
     last_synced_mode: Rc<Cell<PlaygroundMode>>,
     last_slots_fingerprint: Option<PageSlotsFingerprint>,
     last_page_full_width: Option<bool>,
@@ -118,6 +119,7 @@ pub struct DesktopEditorHost {
     pub(crate) reference_middle_press: Rc<RefCell<Option<MiddlePress>>>,
     pub(crate) workspace_origins: HashMap<String, String>,
     pane_editors: HashMap<PaneId, MountedEditor>,
+    deferred_local_updates: Vec<(String, String, Vec<u8>)>,
     workspace_blobs: HashMap<String, WorkspaceBlobs>,
     local_workspaces: Weak<LocalWorkspaces>,
     directories: HashMap<String, DesktopDirectory>,
@@ -234,6 +236,7 @@ impl DesktopEditorHost {
         {
             let entity = Self::update_mounted(
                 mounted,
+                &mut self.deferred_local_updates,
                 origin,
                 doc_id,
                 pg_mode,
@@ -251,6 +254,7 @@ impl DesktopEditorHost {
             return entity;
         }
         if let Some(previous) = self.pane_editors.remove(&pane_id) {
+            Self::stash_unapplied_local_edits(&mut self.deferred_local_updates, &previous, cx);
             previous.entity.read(cx).clear_wasm_html_embeds();
         }
         let mounted = self.mount_editor(
@@ -303,6 +307,7 @@ impl DesktopEditorHost {
         {
             let entity = Self::update_mounted(
                 mounted,
+                &mut self.deferred_local_updates,
                 origin,
                 doc_id,
                 pg_mode,
@@ -320,6 +325,7 @@ impl DesktopEditorHost {
             return entity;
         }
         if let Some(previous) = self.peek_editor.take() {
+            Self::stash_unapplied_local_edits(&mut self.deferred_local_updates, &previous, cx);
             previous.entity.read(cx).clear_wasm_html_embeds();
         }
         let mounted = self.mount_editor(
@@ -362,13 +368,42 @@ impl DesktopEditorHost {
 
     /// Drop any mounted pane editors for panes that have been closed.
     pub fn retain_panes(&mut self, active_ids: &[PaneId], cx: &Context<DesktopShellView>) {
+        let deferred = &mut self.deferred_local_updates;
         self.pane_editors.retain(|id, mounted| {
             let keep = active_ids.contains(id);
             if !keep {
+                Self::stash_unapplied_local_edits(deferred, mounted, cx);
                 mounted.entity.read(cx).clear_wasm_html_embeds();
             }
             keep
         });
+    }
+
+    fn stash_unapplied_local_edits(
+        deferred: &mut Vec<(String, String, Vec<u8>)>,
+        mounted: &MountedEditor,
+        cx: &ui::App,
+    ) {
+        if !mounted.has_unapplied_local_edits {
+            return;
+        }
+        let doc = mounted.entity.read(cx).document();
+        let Some(page) = doc.workspace.page(&mounted.doc_id) else {
+            return;
+        };
+        let bytes = if mounted.last_seen_view_sv.is_empty() {
+            page.encode_update_v1().ok()
+        } else {
+            page.encode_diff_v1(&mounted.last_seen_view_sv)
+                .ok()
+                .or_else(|| page.encode_update_v1().ok())
+        };
+        if let Some(bytes) = bytes
+            && !bytes.is_empty()
+            && bytes.as_slice() != [0, 0]
+        {
+            deferred.push((mounted.workspace_id.clone(), mounted.doc_id.clone(), bytes));
+        }
     }
 
     pub(crate) fn edgeless_capture_stage(&self) -> Option<Entity<PlaygroundView>> {

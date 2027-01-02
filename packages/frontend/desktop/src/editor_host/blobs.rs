@@ -160,6 +160,8 @@ impl DesktopEditorHost {
 
     pub(crate) fn clear_workspace_blobs(&mut self, workspace_id: &str) {
         self.workspace_blobs.remove(workspace_id);
+        self.deferred_local_updates
+            .retain(|(ws_id, _, _)| ws_id != workspace_id);
     }
 
     pub(crate) fn seed_workspace_blobs(&mut self, workspace_id: &str, blobs: &StoredBlobs) {

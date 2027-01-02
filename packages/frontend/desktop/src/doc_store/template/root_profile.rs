@@ -114,9 +114,14 @@ pub(crate) fn read_root_workspace_profile(root: &WorkspaceRootDoc) -> RootWorksp
 }
 
 pub(crate) fn write_root_workspace_name(root: &WorkspaceRootDoc, name: &str) -> Option<Vec<u8>> {
+    try_write_root_workspace_name(root, name).ok().flatten()
+}
+
+pub(crate) fn try_write_root_workspace_name(
+    root: &WorkspaceRootDoc,
+    name: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
     write_root_workspace_field(root, "name", name)
-        .ok()
-        .flatten()
 }
 
 pub(crate) fn write_root_workspace_field(

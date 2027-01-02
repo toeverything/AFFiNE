@@ -21,7 +21,8 @@ pub(super) use clone::{clone_template_body, clone_template_body_checked};
 use properties::{DOC_PROPERTIES, copied_template_properties};
 pub(super) use root_profile::write_root_workspace_field;
 pub(crate) use root_profile::{
-    read_root_workspace_name, read_root_workspace_profile, write_root_workspace_name,
+    read_root_workspace_name, read_root_workspace_profile, try_write_root_workspace_name,
+    write_root_workspace_name,
 };
 
 pub(super) use root_profile::journal_create_date_ms_with_offset;

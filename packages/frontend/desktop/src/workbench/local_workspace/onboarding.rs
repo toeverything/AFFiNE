@@ -17,7 +17,8 @@ use blocksuite_playground_doc::{session::PageDocSession, try_random_client_id};
 use super::StoredBlobs;
 use crate::doc_store::{
     DesktopDocMeta, DesktopDocStore, DesktopWorkspace, DocHydrationState, LiveDocEntry,
-    WorkspaceKind, populate_note_and_surface_ids, snapshot_summary, write_root_workspace_name,
+    WorkspaceKind, populate_note_and_surface_ids, snapshot_summary, try_write_root_workspace_name,
+    write_root_workspace_name,
 };
 
 /// How an empty first-open local workspace is bootstrapped.
@@ -115,7 +116,7 @@ pub(crate) fn write_active_workspace_root_name(store: &mut DesktopDocStore) -> R
     if !store.directory.db().root().is_meta_initialized() {
         store.directory.db_mut().initialize_meta()?;
     }
-    if let Some(delta) = write_root_workspace_name(store.directory.db().root(), trimmed) {
+    if let Some(delta) = try_write_root_workspace_name(store.directory.db().root(), trimmed)? {
         store.directory.db_mut().apply_remote_root_update(&delta)?;
     }
     Ok(())

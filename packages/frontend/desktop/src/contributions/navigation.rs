@@ -198,6 +198,21 @@ impl ShellNavigation {
             true
         })
     }
+
+    /// Show a neutral line toast in the shell. Returns `false` with no side effects while the
+    /// shell renders, while drawing, or after the shell has been released.
+    pub fn show_line_toast(&self, message: impl Into<ui::SharedString>, cx: &mut App) -> bool {
+        if ui::draw_in_progress() {
+            return false;
+        }
+        let Some(entity) = self.ready() else {
+            return false;
+        };
+        entity.update(cx, |shell, cx| {
+            shell.show_line_toast(message, cx);
+            true
+        })
+    }
 }
 
 fn open_route_in(
@@ -492,6 +507,31 @@ mod tests {
                     assert_eq!(shell.state.inspector_tab, Some(DocInspectorTab::Outline));
                 })
                 .unwrap();
+        });
+    }
+
+    #[test]
+    fn show_line_toast_forwards_to_shell_and_ignores_render_or_released_shell() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            let nav = handle
+                .update(cx, |shell, _, cx| {
+                    let nav = register_navigation(shell);
+                    let _rendering = shell.rendering_contributions();
+                    assert!(!nav.show_line_toast("Blocked during render", cx));
+                    nav
+                })
+                .unwrap();
+            assert!(nav.show_line_toast("Saved", cx));
+        });
+        // A stale handle whose shell entity was never upgraded or has been dropped returns false.
+        let stale = ShellNavigation::new(
+            ui::WeakEntity::new_invalid(),
+            Rc::new(RefCell::new(LivePanes::default())),
+        );
+        app.update(|cx| {
+            assert!(!stale.show_line_toast("Ignored", cx));
         });
     }
 }

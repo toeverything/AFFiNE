@@ -39,6 +39,7 @@ const WORKSPACE_ROLE_RETRY_ID: &str = "desktop.settings.preference.workspace_acc
 pub(super) struct DeleteWorkspacePrompt {
     pub(super) open: bool,
     pub(super) leave: bool,
+    pub(super) target_ws_id: Option<String>,
     pub(super) deleting: bool,
     pub(super) open_seq: u64,
     pub(super) needs_focus: Cell<bool>,
@@ -54,6 +55,7 @@ impl DeleteWorkspacePrompt {
             Self {
                 open: false,
                 leave: false,
+                target_ws_id: None,
                 deleting: false,
                 open_seq: 0,
                 needs_focus: Cell::new(false),
@@ -69,6 +71,7 @@ impl DeleteWorkspacePrompt {
         prompt: &Entity<Self>,
         writable: bool,
         leave: bool,
+        target_ws_id: String,
         opener: FocusHandle,
         window: &mut Window,
         app: &mut App,
@@ -76,6 +79,7 @@ impl DeleteWorkspacePrompt {
         let initial = prompt.update(app, |state, cx| {
             state.open = true;
             state.leave = leave;
+            state.target_ws_id = Some(target_ws_id);
             state.deleting = false;
             state.open_seq = state.open_seq.wrapping_add(1);
             state.needs_focus.set(true);
@@ -93,10 +97,11 @@ impl DeleteWorkspacePrompt {
         }
     }
 
-    fn force_close(prompt: &Entity<Self>, window: &mut Window, app: &mut App) {
+    pub(super) fn force_close(prompt: &Entity<Self>, window: &mut Window, app: &mut App) {
         let opener = prompt.update(app, |state, cx| {
             state.open = false;
             state.leave = false;
+            state.target_ws_id = None;
             state.deleting = false;
             state.needs_focus.set(false);
             cx.notify();
@@ -105,6 +110,34 @@ impl DeleteWorkspacePrompt {
         if let Some(handle) = opener {
             window.focus(&handle, app);
         }
+    }
+}
+
+pub(super) fn delete_workspace_prompt_matches(
+    shell: &DesktopShellView,
+    target_ws_id: Option<&str>,
+    leave: bool,
+) -> bool {
+    let active = shell.state.store.active_workspace();
+    if target_ws_id != Some(active.id.as_str()) {
+        return false;
+    }
+    let role_matches = match active.kind {
+        crate::WorkspaceKind::Local => !leave,
+        crate::WorkspaceKind::Cloud => {
+            let expected_owner = !leave;
+            super::workspace_profile::workspace_owner(shell) == Some(expected_owner)
+        }
+    };
+    if !role_matches {
+        return false;
+    }
+    if leave {
+        !shell.state.store.is_readonly_sqlite()
+            && !shell.is_workspace_write_fenced()
+            && !shell.is_active_workspace_cloud_access_blocked()
+    } else {
+        !shell.is_workspace_readonly()
     }
 }
 
@@ -199,6 +232,10 @@ impl SettingsModal {
         let storage = super::WorkspaceStorage::of(shell_read);
         let can_reset_sync = shell_read.can_reset_active_workspace_sync();
         let readonly = state.store.is_readonly_sqlite();
+        let workspace_readonly = shell_read.is_workspace_readonly();
+        let leave_blocked = readonly
+            || shell_read.is_workspace_write_fenced()
+            || shell_read.is_active_workspace_cloud_access_blocked();
         let templates_readonly = !shell_read.can_edit_user_workspace_prefs();
         let mode = state.theme;
         let palette = self.palette;
@@ -363,7 +400,12 @@ impl SettingsModal {
                     false,
                 ),
             };
-        let delete_row = if readonly || role_pending {
+        let danger_readonly = if is_non_owner_cloud {
+            leave_blocked
+        } else {
+            workspace_readonly
+        };
+        let delete_row = if danger_readonly || role_pending {
             div()
                 .id(danger_id)
                 .snapshot(
@@ -380,8 +422,10 @@ impl SettingsModal {
             let click_focus = stop.handle.clone();
             let click_prompt = prompt.clone();
             let click_opener = stop.handle.clone();
+            let click_ws_id = ws_meta.id.clone();
             let key_prompt = prompt.clone();
             let key_stop = stop.clone();
+            let key_ws_id = ws_meta.id.clone();
             div()
                 .id(danger_id)
                 .snapshot(
@@ -407,6 +451,7 @@ impl SettingsModal {
                         &click_prompt,
                         true,
                         is_non_owner_cloud,
+                        click_ws_id.clone(),
                         click_opener.clone(),
                         window,
                         app,
@@ -421,6 +466,7 @@ impl SettingsModal {
                             &key_prompt,
                             true,
                             is_non_owner_cloud,
+                            key_ws_id.clone(),
                             key_stop.handle.clone(),
                             window,
                             app,
@@ -585,7 +631,17 @@ pub(super) fn confirm_delete_or_leave(
     window: &mut Window,
     app: &mut App,
 ) {
-    if prompt.read(app).deleting {
+    let (deleting, target_ws_id, prompt_leave) = {
+        let state = prompt.read(app);
+        (state.deleting, state.target_ws_id.clone(), state.leave)
+    };
+    if deleting {
+        return;
+    }
+    if prompt_leave != is_leave
+        || !delete_workspace_prompt_matches(shell.read(app), target_ws_id.as_deref(), is_leave)
+    {
+        DeleteWorkspacePrompt::force_close(prompt, window, app);
         return;
     }
     if is_leave {
@@ -654,6 +710,88 @@ pub(super) fn confirm_delete_or_leave(
     } else {
         shell.update(app, |view, cx| {
             view.notify_workspace_remove_failed(cx);
+        });
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use ui::AppContext as _;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, editor_host::tests::open_test_shell};
+
+    #[test]
+    fn delete_workspace_prompt_closes_without_deleting_after_switch_to_same_name_workspace() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        assert!(state.store.workspaces.len() >= 2);
+        let ws_a = state.store.workspaces[0].id.clone();
+        let ws_b = state.store.workspaces[1].id.clone();
+        state.store.workspaces[0].name = "Shared Name".into();
+        state.store.workspaces[1].name = "Shared Name".into();
+
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let (shell_entity, prompt, selection, count_before) = app.update(|cx| {
+            handle
+                .update(cx, |shell, window, cx| {
+                    let shell_entity = cx.entity();
+                    let prompt = cx.new(|cx| DeleteWorkspacePrompt {
+                        open: false,
+                        leave: false,
+                        target_ws_id: None,
+                        deleting: false,
+                        open_seq: 0,
+                        needs_focus: Cell::new(false),
+                        focus: cx.focus_handle(),
+                        buttons: ConfirmFocus::new(cx),
+                        scroll: OverlayScroll::default(),
+                        opener: None,
+                    });
+                    let selection = cx.new(|_| super::super::pages::Page::Preference);
+                    let opener = cx.focus_handle();
+                    DeleteWorkspacePrompt::open_with(
+                        &prompt,
+                        true,
+                        false,
+                        ws_a.clone(),
+                        opener,
+                        window,
+                        cx,
+                    );
+                    assert!(prompt.read(cx).open);
+                    assert_eq!(prompt.read(cx).target_ws_id.as_deref(), Some(ws_a.as_str()));
+
+                    // Switch active workspace to B which has the exact same display name.
+                    shell.state.switch_workspace(1);
+                    assert_eq!(shell.state.store.active_workspace().id, ws_b);
+                    assert!(!delete_workspace_prompt_matches(
+                        shell,
+                        prompt.read(cx).target_ws_id.as_deref(),
+                        false,
+                    ));
+                    let count_before = shell.state.store.workspaces.len();
+                    (shell_entity, prompt, selection, count_before)
+                })
+                .unwrap()
+        });
+
+        // Confirming after the active workspace switched to same-name B must force-close
+        // without deleting B.
+        app.update(|cx| {
+            let any_win: ui::AnyWindowHandle = handle.into();
+            cx.update_window(any_win, |_, window, cx| {
+                confirm_delete_or_leave(&prompt, &selection, &shell_entity, false, window, cx);
+            })
+            .unwrap();
+            assert!(
+                !prompt.read(cx).open,
+                "prompt must force-close when target workspace no longer matches active"
+            );
+            assert!(prompt.read(cx).target_ws_id.is_none());
+            let shell_read = shell_entity.read(cx);
+            assert_eq!(shell_read.state.store.workspaces.len(), count_before);
+            assert_eq!(shell_read.state.store.active_workspace().id, ws_b);
         });
     }
 }

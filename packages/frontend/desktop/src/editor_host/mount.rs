@@ -417,6 +417,7 @@ impl DesktopEditorHost {
                 .unwrap_or_default(),
             last_seen_view_rev: view_rev,
             last_seen_view_sv: view_sv,
+            has_unapplied_local_edits: false,
             last_synced_mode,
             last_slots_fingerprint: None,
             last_page_full_width: None,

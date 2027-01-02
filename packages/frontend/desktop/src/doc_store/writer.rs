@@ -314,6 +314,7 @@ impl DesktopDocStore {
             (
                 session.pending_persist_count(),
                 session.pending_push_doc_ids().len(),
+                session.unpersisted_blob_keys().count(),
             )
         };
         let (result, wrote) = match writer.lock(now_ms) {
@@ -374,5 +375,58 @@ impl DesktopDocStore {
     /// Latest shell timestamp of the connected session, for commands that carry none.
     pub(crate) fn writer_now(&mut self) -> i64 {
         self.active_writer().map_or(0, |w| w.last_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_client::{HostKind, WorkspaceSession, doc_sync::SyncWake};
+    use affine_store::blob::compute_blob_key;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::DesktopAppState;
+
+    #[test]
+    fn with_session_wakes_replica_when_only_a_blob_is_queued() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let workspace = state.store.active_workspace().id.clone();
+        let session = WorkspaceSession::new(
+            &workspace,
+            "user-1",
+            1,
+            HostKind::Native,
+            "wake-test",
+            "https://wake.example",
+            1_000,
+        )
+        .unwrap();
+        let wake = SyncWake::default();
+        let mut writer = SessionWriter::new(
+            &workspace,
+            Arc::new(Mutex::new(session)),
+            Arc::default(),
+            1_000,
+        );
+        writer.wake = Some(wake.clone());
+        state.store.bind_writer(writer);
+        assert_eq!(wake.generation(), 0);
+
+        let payload = Arc::new(b"blob-only wake payload".to_vec());
+        let key = compute_blob_key(&payload);
+        state
+            .store
+            .with_session(1_001, |s| {
+                s.queue_shared_blob_upload(&key, Arc::clone(&payload), "text/plain", 1_001)
+            })
+            .expect("bound session")
+            .expect("queue blob");
+        assert_eq!(
+            wake.generation(),
+            1,
+            "queueing a blob alone through with_session must trigger replica wake"
+        );
     }
 }

@@ -37,9 +37,7 @@ pub(crate) use onboarding::{
 
 use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
 use crate::{
-    doc_store::{
-        DesktopDocStore, PendingUpdates, SessionWriter, WorkspaceKind, merge_pending_updates,
-    },
+    doc_store::{DesktopDocStore, PendingUpdates, SessionWriter, WorkspaceKind},
     split_view::DesktopRoute,
 };
 use deferred::{DeferredDoc, defer_writes};
@@ -208,6 +206,47 @@ pub struct LocalWorkspaces {
 
 type PageEditDates = BTreeMap<String, Vec<(String, i64)>>;
 
+fn drain_pending_into_session(
+    workspace_id: &str,
+    pending: &PendingUpdates,
+    now_ms: i64,
+    mut apply: impl FnMut(&str, &[u8], i64) -> affine_client::ClientResult<bool>,
+) {
+    let mut queue = pending.lock().unwrap_or_else(|e| e.into_inner());
+    let mut retry_queue = std::collections::VecDeque::new();
+    let mut blocked_docs = BTreeSet::new();
+    while let Some((doc_id, bytes)) = queue.pop_front() {
+        if blocked_docs.contains(&doc_id) {
+            retry_queue.push_back((doc_id, bytes));
+            continue;
+        }
+        // Validate Yjs V1 framing BEFORE `merge_local_doc_update` so corrupt bytes for an
+        // unloaded document are dropped rather than staged raw into SQLite.
+        if y_octo::Update::decode_v1(&bytes).is_err() {
+            eprintln!(
+                "AFFiNE dropped corrupt local update for workspace `{workspace_id}` doc `{doc_id}`: invalid Yjs V1 update"
+            );
+            continue;
+        }
+        match apply(&doc_id, &bytes, now_ms) {
+            Ok(_) => {}
+            Err(err) if matches!(err, affine_client::ClientError::Serialization(_)) => {
+                eprintln!(
+                    "AFFiNE dropped unserializable local update for workspace `{workspace_id}` doc `{doc_id}`: {err}"
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "AFFiNE deferred local update for workspace `{workspace_id}` doc `{doc_id}` after recoverable error: {err}"
+                );
+                blocked_docs.insert(doc_id.clone());
+                retry_queue.push_back((doc_id, bytes));
+            }
+        }
+    }
+    *queue = retry_queue;
+}
+
 impl LocalWorkspaces {
     /// Flush queued changes now, including writes that paused after a failure.
     pub fn save(&self) {
@@ -226,13 +265,16 @@ impl LocalWorkspaces {
         for (workspace_id, local) in sessions.iter() {
             let (updates, deleted) = {
                 let mut session = local.session.lock().unwrap_or_else(|e| e.into_inner());
-                let merge = if flush {
-                    crate::doc_store::flush_pending_updates
-                } else {
-                    merge_pending_updates
-                };
-                if merge(&local.pending, &mut session, now_ms).is_err() {
-                    continue;
+                drain_pending_into_session(
+                    workspace_id,
+                    &local.pending,
+                    now_ms,
+                    |doc_id, bytes, t| session.merge_local_doc_update(doc_id, bytes, t),
+                );
+                if let Err(err) = session.flush_page_edits(now_ms, flush) {
+                    eprintln!(
+                        "AFFiNE failed to flush page edit dates for workspace `{workspace_id}`: {err}"
+                    );
                 }
                 if let Some(dates) = dates.as_deref_mut() {
                     let batch = session.take_page_edit_dates();
@@ -580,7 +622,7 @@ impl DesktopShellView {
     fn seed_new_local_workspace_inner(&mut self, seed_onboarding: bool) -> Result<()> {
         let workspace = self.state.store.active_workspace().id.clone();
         if seed_onboarding {
-            let _ = onboarding::write_active_workspace_root_name(&mut self.state.store);
+            onboarding::write_active_workspace_root_name(&mut self.state.store)?;
         }
         let mut seeded_blobs: Option<StoredBlobs> = None;
         let mut seeded_default_doc: Option<String> = None;
@@ -2877,5 +2919,142 @@ mod tests {
 
         let _ = std::fs::remove_file(&backup_path);
         let _ = std::fs::remove_dir_all(&blob_dir);
+    }
+
+    #[test]
+    fn save_batch_recovers_from_corrupt_pending_update_without_wedging() {
+        const DOC: &str = "doc-arch";
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                {
+                    let sessions = bound.sessions.borrow();
+                    let pending = &sessions[SHOWCASE_WORKSPACE_ID].pending;
+                    pending
+                        .lock()
+                        .unwrap()
+                        .push_back((DOC.to_owned(), vec![0xff, 0xff, 0xff]));
+                }
+                let now = shell.state.logical_clock_ms + 10;
+                assert!(
+                    shell
+                        .state
+                        .store
+                        .append_paragraph(DOC, "Recovered after corrupt update", now)
+                        .is_some()
+                );
+                shell.save_local_workspaces();
+                assert!(
+                    bound.sessions.borrow()[SHOWCASE_WORKSPACE_ID]
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .is_empty(),
+                    "corrupt pending update must not wedge the local save queue"
+                );
+                shell
+            })
+        });
+        let (reopened, _) = open(&local);
+        let texts = body_texts(&reopened.store, DOC);
+        assert!(
+            texts
+                .iter()
+                .any(|line| line == "Recovered after corrupt update"),
+            "valid edit after corrupt pending update must persist: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn save_batch_drops_unloaded_corrupt_frame_and_defers_recoverable_errors_without_wedging() {
+        const DOC: &str = "doc-arch";
+        const UNLOADED_BAD: &str = "unloaded-corrupt-doc";
+        let local = Rc::new(MemoryStore::default());
+        let app =
+            Application::with_platform(HeadlessPlatform::new(900, 600, 1.0)).run_embedded(|_| {});
+        let (state, sessions) = open(&local);
+        app.update(|cx| {
+            cx.new(|cx| {
+                let mut shell = DesktopShellView::new(state, cx);
+                let bound = shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                // 1. Corrupt bytes for an UNLOADED doc must be rejected before `merge_local_doc_update`
+                // so they are never staged raw into the local store.
+                {
+                    let sessions = bound.sessions.borrow();
+                    let pending = &sessions[SHOWCASE_WORKSPACE_ID].pending;
+                    pending
+                        .lock()
+                        .unwrap()
+                        .push_back((UNLOADED_BAD.to_owned(), vec![0xff, 0xff, 0xff]));
+                }
+                let now = shell.state.logical_clock_ms + 20;
+                assert!(
+                    shell
+                        .state
+                        .store
+                        .append_paragraph(DOC, "Healthy edit alongside unloaded corrupt frame", now)
+                        .is_some()
+                );
+                shell.save_local_workspaces();
+                assert!(
+                    !local.holds(SHOWCASE_WORKSPACE_ID, UNLOADED_BAD),
+                    "corrupt frame for unloaded doc must never be written to store"
+                );
+                assert!(
+                    bound.sessions.borrow()[SHOWCASE_WORKSPACE_ID]
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .is_empty()
+                );
+                shell
+            })
+        });
+        let (reopened, _) = open(&local);
+        let texts = body_texts(&reopened.store, DOC);
+        assert!(
+            texts
+                .iter()
+                .any(|line| line == "Healthy edit alongside unloaded corrupt frame"),
+            "healthy doc edit must persist and survive cold reopen: {texts:?}"
+        );
+
+        // 2. Recoverable error keeps that doc's FIFO updates in `pending` for retry while
+        // allowing other healthy docs in the same batch to apply.
+        let pending = PendingUpdates::default();
+        {
+            let mut q = pending.lock().unwrap();
+            q.push_back(("doc-a".into(), vec![0, 0]));
+            q.push_back(("doc-a".into(), vec![0, 0]));
+            q.push_back(("doc-b".into(), vec![0, 0]));
+            q.push_back(("doc-bad".into(), vec![0xff, 0xff]));
+        }
+        let mut applied = Vec::new();
+        drain_pending_into_session("ws-test", &pending, NOW_MS, |doc_id, _, _| {
+            if doc_id == "doc-a" {
+                Err(affine_client::ClientError::DocumentLoading(doc_id.into()))
+            } else {
+                applied.push(doc_id.to_owned());
+                Ok(true)
+            }
+        });
+        assert_eq!(applied, vec!["doc-b".to_owned()]);
+        assert_eq!(
+            pending.lock().unwrap().len(),
+            2,
+            "both FIFO updates for doc-a must remain queued for retry"
+        );
+        // Next round succeeds and drains doc-a.
+        drain_pending_into_session("ws-test", &pending, NOW_MS + 1, |doc_id, _, _| {
+            applied.push(doc_id.to_owned());
+            Ok(true)
+        });
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(applied, vec!["doc-b", "doc-a", "doc-a"]);
     }
 }

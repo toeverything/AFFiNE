@@ -153,7 +153,9 @@ impl DesktopShellView {
             (),
         >,
     > {
-        if self.state.store.is_readonly_sqlite() {
+        if self.is_workspace_readonly()
+            || self.state.store.active_workspace().kind != crate::doc_store::WorkspaceKind::Local
+        {
             return None;
         }
         self.sync_editors(cx);
@@ -170,22 +172,81 @@ impl DesktopShellView {
         self.finish_delete_workspace_by_id(&active_id, cx)
     }
 
+    fn is_cloud_workspace_blocked_for_delete(&self, workspace_id: &str) -> bool {
+        use affine_client::auth::AccountAccess;
+        let is_blocked = |scope: &affine_store::AccountScope, remote_id: &str| {
+            if self.cloud.is_workspace_write_fenced(scope, remote_id) {
+                return true;
+            }
+            let workspace_blocked = self
+                .cloud
+                .workspace_access
+                .iter()
+                .find(|((s, id), _)| s == scope && id == remote_id)
+                .is_some_and(|(_, access)| {
+                    matches!(
+                        access,
+                        AccountAccess::Sealed
+                            | AccountAccess::SignedOut
+                            | AccountAccess::VaultLocked
+                    )
+                });
+            let account_blocked = matches!(
+                self.cloud.access.get(scope),
+                Some(AccountAccess::Sealed | AccountAccess::SignedOut | AccountAccess::VaultLocked)
+            );
+            let catalog_readonly = self
+                .cloud
+                .accounts
+                .get(scope)
+                .and_then(|acct| acct.workspaces.iter().find(|ws| ws.id == remote_id))
+                .is_some_and(|ws| ws.read_only);
+            workspace_blocked || account_blocked || catalog_readonly
+        };
+        if let Some(binding) = self
+            .cloud
+            .binding
+            .as_ref()
+            .filter(|binding| binding.shell_id == workspace_id)
+            && is_blocked(&binding.scope, &binding.remote_id)
+        {
+            return true;
+        }
+        self.cloud
+            .mounted_keys
+            .iter()
+            .any(|((scope, remote_id), shell_id)| {
+                shell_id == workspace_id && is_blocked(scope, remote_id)
+            })
+    }
+
     pub fn finish_delete_workspace_by_id(
         &mut self,
         workspace_id: &str,
         cx: &mut ui::Context<Self>,
     ) -> bool {
-        if !self
+        if self.state.store.has_readonly_sqlite_backing()
+            || self.state.store.frozen_workspace_id.as_deref() == Some(workspace_id)
+        {
+            return false;
+        }
+        let Some(target_kind) = self
             .state
             .store
             .workspaces
             .iter()
-            .any(|ws| ws.id == workspace_id)
-        {
+            .find(|ws| ws.id == workspace_id)
+            .map(|ws| ws.kind)
+        else {
+            return false;
+        };
+        let is_active = self.state.store.active_workspace().id == workspace_id;
+        if is_active && self.is_workspace_readonly() {
             return false;
         }
-        let is_active = self.state.store.active_workspace().id == workspace_id;
-        if is_active && self.state.store.is_readonly_sqlite() {
+        if target_kind == crate::doc_store::WorkspaceKind::Cloud
+            && self.is_cloud_workspace_blocked_for_delete(workspace_id)
+        {
             return false;
         }
         if is_active {
@@ -493,6 +554,85 @@ mod tests {
                             Some(PageWidth::Full),
                             "{case}: read-only/trashed doc must reject page width mutation"
                         );
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn finish_delete_workspace_rejects_write_fenced_and_cloud_readonly_workspaces() {
+        for (read_only, write_fenced, label) in
+            [(true, false, "cloud-viewer"), (false, true, "write-fenced")]
+        {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        bind_cloud_workspace(shell, read_only, write_fenced);
+                        let ws_id = shell.state.store.active_workspace().id.clone();
+                        let count_before = shell.state.store.workspaces.len();
+                        assert!(
+                            !shell.delete_active_workspace(cx),
+                            "{label}: delete_active_workspace must be rejected"
+                        );
+                        assert!(
+                            !shell.finish_delete_workspace_by_id(&ws_id, cx),
+                            "{label}: finish_delete_workspace_by_id must be rejected"
+                        );
+                        assert_eq!(shell.state.store.workspaces.len(), count_before);
+                        assert_eq!(shell.state.store.active_workspace().id, ws_id);
+                    })
+                    .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn finish_delete_workspace_rejects_inactive_readonly_and_sealed_cloud_workspaces() {
+        for (read_only, access, label) in [
+            (true, AccountAccess::Active, "inactive-cloud-viewer"),
+            (false, AccountAccess::Sealed, "inactive-cloud-sealed"),
+            (false, AccountAccess::SignedOut, "inactive-cloud-signed-out"),
+            #[cfg(not(target_arch = "wasm32"))]
+            (
+                false,
+                AccountAccess::VaultLocked,
+                "inactive-cloud-vault-locked",
+            ),
+        ] {
+            let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+            let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        bind_cloud_workspace(shell, read_only, false);
+                        let cloud_ws_id = shell.state.store.active_workspace().id.clone();
+                        let scope = shell
+                            .cloud
+                            .binding
+                            .as_ref()
+                            .expect("cloud binding")
+                            .scope
+                            .clone();
+                        shell.cloud.access.insert(scope, access);
+                        // Switch away so the cloud workspace is inactive.
+                        assert!(shell.state.store.workspaces.len() >= 2);
+                        let other_idx = if shell.state.store.active_workspace_idx == 0 {
+                            1
+                        } else {
+                            0
+                        };
+                        shell.state.switch_workspace(other_idx);
+                        assert_ne!(shell.state.store.active_workspace().id, cloud_ws_id);
+
+                        let count_before = shell.state.store.workspaces.len();
+                        assert!(
+                            !shell.finish_delete_workspace_by_id(&cloud_ws_id, cx),
+                            "{label}: inactive blocked cloud workspace must reject deletion"
+                        );
+                        assert_eq!(shell.state.store.workspaces.len(), count_before);
                     })
                     .unwrap();
             });

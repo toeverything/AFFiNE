@@ -149,6 +149,7 @@ impl DesktopEditorHost {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_mounted(
         mounted: &mut MountedEditor,
+        deferred_local_updates: &mut Vec<(String, String, Vec<u8>)>,
         origin: Option<&str>,
         doc_id: &str,
         pg_mode: PlaygroundMode,
@@ -198,6 +199,9 @@ impl DesktopEditorHost {
         };
         if bounds_changed {
             mounted.embedded_rect.set(None);
+        }
+        if switched_doc {
+            Self::stash_unapplied_local_edits(deferred_local_updates, mounted, cx);
         }
         let base_sv = if !mounted.last_seen_view_sv.is_empty() {
             &mounted.last_seen_view_sv
@@ -273,6 +277,7 @@ impl DesktopEditorHost {
         if let Some((view_rev, view_sv)) = synced {
             if switched_doc {
                 mounted.doc_id = doc_id.to_string();
+                mounted.has_unapplied_local_edits = false;
                 mounted.host_manages_blobs = store.synced_session(&mounted.workspace_id).is_some()
                     || store.has_readonly_sqlite_backing();
                 mounted.last_slots_fingerprint = None;
@@ -282,8 +287,10 @@ impl DesktopEditorHost {
             mounted.last_synced_store_rev = entry.revision;
             mounted.last_synced_store_sv =
                 entry_session.encode_state_vector_v1().unwrap_or_default();
-            mounted.last_seen_view_rev = view_rev;
-            mounted.last_seen_view_sv = view_sv;
+            if switched_doc || !mounted.has_unapplied_local_edits {
+                mounted.last_seen_view_rev = view_rev;
+                mounted.last_seen_view_sv = view_sv;
+            }
         }
         Some(entity)
     }

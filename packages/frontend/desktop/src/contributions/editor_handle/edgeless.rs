@@ -268,13 +268,244 @@ impl EditorHandle {
         }
         let (view, _) = self.view(cx)?;
         let export_allowed = self.editors.read(cx, |shell| {
-            !shell.workbench_input_blocked(window, cx)
-                && shell.workspace_export_allowed(&self.pane.scope.workspace_id)
+            let shell_id = &shell.state.store.active_workspace().id;
+            shell.owns_window(window)
+                && !shell.workbench_input_blocked(window, cx)
+                && shell.doc_scope(&self.pane.scope.doc_id) == self.pane.scope
+                && shell.workspace_export_allowed(shell_id)
                 && shell.state.is_openable_doc(&self.pane.scope.doc_id)
         });
         if !export_allowed.unwrap_or(false) {
             return Err(EditorError::Blocked);
         }
         Ok(view)
+    }
+}
+
+#[cfg(all(
+    test,
+    not(any(target_family = "wasm", target_os = "android", target_os = "ios"))
+))]
+mod tests {
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
+
+    use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+    use ui::AppContext as _;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{
+        DesktopAppState, WorkspaceKind,
+        cloud::{CloudBinding, DesktopCloudAccount},
+        contributions::WindowContributions,
+        doc_store::PendingUpdates,
+        editor_host::tests::open_test_shell,
+    };
+
+    struct EmptyWindowView;
+
+    impl ui::Render for EmptyWindowView {
+        fn render(
+            &mut self,
+            _: &mut ui::Window,
+            _: &mut ui::Context<Self>,
+        ) -> impl ui::IntoElement {
+            ui::div()
+        }
+    }
+
+    #[test]
+    fn check_rasterize_access_enforces_window_ownership_and_cloud_shell_id() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, shell_handle, window) = open_test_shell(state, 1280, 800);
+        window.request_frame();
+        platform.run_until_parked();
+
+        let editors = app.update(|cx| {
+            shell_handle
+                .update(cx, |shell, _, cx| {
+                    let pane_id = shell.state.split.active().id;
+                    let editor = shell.editor_host.pane_entity(pane_id).expect("editor");
+                    editor.update(cx, |view, cx| {
+                        view.set_mode_immediate(PlaygroundMode::Edgeless, cx);
+                    });
+                    WindowContributions { shell }.editors()
+                })
+                .unwrap()
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        let initial_handle = app.update(|cx| editors.active(cx).expect("active handle"));
+        app.update(|cx| {
+            initial_handle
+                .edit_page(cx, |page| {
+                    let sid = page.ensure_surface_block(1)?;
+                    page.add_block(
+                        "access-shape",
+                        BlockSpec::Frame {
+                            title: "Access".into(),
+                            xywh: Some(PageDocSession::format_xywh([100.0, 100.0, 120.0, 80.0])),
+                            presentation_index: Some("a0".into()),
+                        },
+                        Some(&sid),
+                        None,
+                        2,
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        // 1. Bind a sealed cloud workspace whose `remote_id` differs from `shell_id`.
+        let account = AccountScope {
+            origin: CanonicalOrigin::parse("https://rast-seal.example").unwrap(),
+            user_id: "user-1".into(),
+        };
+        app.update(|cx| {
+            shell_handle
+                .update(cx, |shell, _, cx| {
+                    let shell_id = shell.state.store.active_workspace().id.clone();
+                    shell.state.store.workspaces[shell.state.store.active_workspace_idx].kind =
+                        WorkspaceKind::Cloud;
+                    let sess = WorkspaceSession::new(
+                        "remote-sealed-ws",
+                        "user-1",
+                        1,
+                        HostKind::Native,
+                        "rast-seal-test",
+                        "https://rast-seal.example",
+                        1,
+                    )
+                    .unwrap();
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Sealed);
+                    shell.cloud.accounts.insert(
+                        account.clone(),
+                        DesktopCloudAccount {
+                            profile: None,
+                            workspaces: vec![RemoteWorkspace {
+                                id: "remote-sealed-ws".into(),
+                                name: "Sealed".into(),
+                                read_only: false,
+                            }],
+                        },
+                    );
+                    shell.cloud.session_epochs.insert(account.clone(), 1);
+                    shell.cloud.mounted_keys.insert(
+                        (account.clone(), "remote-sealed-ws".into()),
+                        shell_id.clone(),
+                    );
+                    shell.cloud.binding = Some(CloudBinding {
+                        scope: account.clone(),
+                        remote_id: "remote-sealed-ws".into(),
+                        shell_id,
+                        session: Arc::new(Mutex::new(sess)),
+                        editor_updates: PendingUpdates::default(),
+                        doc_id: None,
+                        collaborators: Vec::new(),
+                    });
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        let sealed_handle = app.update(|cx| editors.active(cx).expect("cloud handle"));
+        let sealed_slot: Rc<RefCell<Option<Result<Option<RasterizedCanvasImage>, EditorError>>>> =
+            Rc::new(RefCell::new(None));
+        {
+            let slot = sealed_slot.clone();
+            app.update(|cx| {
+                let any_win: ui::AnyWindowHandle = shell_handle.into();
+                let task = cx
+                    .update_window(any_win, |_, window, cx| {
+                        sealed_handle.edgeless_rasterize_elements(
+                            &["access-shape".into()],
+                            512,
+                            8,
+                            None,
+                            window,
+                            cx,
+                        )
+                    })
+                    .unwrap();
+                cx.foreground_executor()
+                    .spawn(async move {
+                        *slot.borrow_mut() = Some(task.await);
+                    })
+                    .detach();
+            });
+        }
+        platform.run_until_parked();
+        let sealed_res = sealed_slot.borrow_mut().take().expect("sealed result");
+        assert!(
+            matches!(sealed_res, Err(EditorError::Blocked)),
+            "sealed cloud workspace must block rasterize via shell_id, got {sealed_res:?}"
+        );
+
+        // 2. Unseal the account, then verify a foreign window is rejected.
+        app.update(|cx| {
+            shell_handle
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .cloud
+                        .access
+                        .insert(account.clone(), AccountAccess::Active);
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        platform.run_until_parked();
+
+        let active_handle = app.update(|cx| editors.active(cx).expect("active cloud handle"));
+        let other_window = app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                cx.new(|_| EmptyWindowView)
+            })
+            .expect("foreign window")
+        });
+        let foreign_slot: Rc<RefCell<Option<Result<Option<RasterizedCanvasImage>, EditorError>>>> =
+            Rc::new(RefCell::new(None));
+        {
+            let slot = foreign_slot.clone();
+            app.update(|cx| {
+                let task = other_window
+                    .update(cx, |_, window, cx| {
+                        active_handle.edgeless_rasterize_elements(
+                            &["access-shape".into()],
+                            512,
+                            8,
+                            None,
+                            window,
+                            cx,
+                        )
+                    })
+                    .expect("foreign window update");
+                cx.foreground_executor()
+                    .spawn(async move {
+                        *slot.borrow_mut() = Some(task.await);
+                    })
+                    .detach();
+            });
+        }
+        platform.run_until_parked();
+        let foreign_res = foreign_slot.borrow_mut().take().expect("foreign result");
+        assert!(
+            matches!(foreign_res, Err(EditorError::Blocked)),
+            "rasterize on a foreign window must fail with Blocked, got {foreign_res:?}"
+        );
     }
 }

@@ -429,10 +429,13 @@ impl DesktopEditorHost {
             }
         }
         let workspace = &state.store.active_workspace().id;
+        let deferred = &mut self.deferred_local_updates;
         self.pane_editors.retain(|_, mounted| {
             let keep = &mounted.workspace_id != workspace
                 || state.store.get_doc(&mounted.doc_id).is_some();
             if !keep {
+                // Only deleted docs in the active workspace are dropped here; never stash edits
+                // for deleted documents.
                 mounted.entity.read(cx).clear_wasm_html_embeds();
             }
             keep
@@ -441,8 +444,14 @@ impl DesktopEditorHost {
             &mounted.workspace_id != workspace || state.store.get_doc(&mounted.doc_id).is_none()
         }) && let Some(mounted) = self.peek_editor.take()
         {
+            if &mounted.workspace_id != workspace {
+                Self::stash_unapplied_local_edits(deferred, &mounted, cx);
+            }
             mounted.entity.read(cx).clear_wasm_html_embeds();
         }
+        deferred.retain(|(ws_id, doc_id, _)| {
+            ws_id != workspace || state.store.get_doc(doc_id).is_some()
+        });
     }
 }
 

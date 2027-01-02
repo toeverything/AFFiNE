@@ -50,7 +50,9 @@ pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};
 pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};
 #[cfg(test)]
 pub(crate) use template::read_root_workspace_name;
-pub(crate) use template::{read_root_workspace_profile, write_root_workspace_name};
+pub(crate) use template::{
+    read_root_workspace_profile, try_write_root_workspace_name, write_root_workspace_name,
+};
 pub use views::DerivedWork;
 pub(crate) use views::{
     DerivedCache, DocViews, FolderChild, QUICK_SEARCH_DOC_LIMIT, SidebarFolderTree,

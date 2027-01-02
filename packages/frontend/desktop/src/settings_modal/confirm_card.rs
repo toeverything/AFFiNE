@@ -18,7 +18,9 @@ use ui_tokens::{Rgba, icons};
 use super::backup_page::{BackupDeletePrompt, BackupPanelState, confirm_permanent_delete};
 use super::{
     pages::Page,
-    workspace_pages::{DeleteWorkspacePrompt, confirm_delete_or_leave},
+    workspace_pages::{
+        DeleteWorkspacePrompt, confirm_delete_or_leave, delete_workspace_prompt_matches,
+    },
 };
 use crate::{
     DesktopPalette,
@@ -419,8 +421,7 @@ pub(super) fn render_delete_confirm_overlay(
     window: &mut Window,
     app: &mut App,
 ) -> Option<AnyElement> {
-    let readonly = shell.read(app).state.store.is_readonly_sqlite();
-    let (deleting, leave, open_seq, needs_focus) = {
+    let (deleting, leave, target_ws_id, open_seq, needs_focus) = {
         let state = prompt.read(app);
         if !state.open {
             return None;
@@ -428,11 +429,18 @@ pub(super) fn render_delete_confirm_overlay(
         (
             state.deleting,
             state.leave,
+            state.target_ws_id.clone(),
             state.open_seq,
             state.needs_focus.take(),
         )
     };
-    let writable = !readonly && !deleting;
+    let still_valid =
+        delete_workspace_prompt_matches(shell.read(app), target_ws_id.as_deref(), leave);
+    if !deleting && !still_valid {
+        DeleteWorkspacePrompt::force_close(prompt, window, app);
+        return None;
+    }
+    let writable = still_valid && !deleting;
     let (lang, locale, ws_id, ws_name) = {
         let shell_read = shell.read(app);
         let lang = shell_read.state().display_language.clone();
@@ -488,14 +496,22 @@ pub(super) fn render_delete_confirm_overlay(
                     if let (Some(prompt), Some(selection), Some(shell)) =
                         (p_sub.upgrade(), sel_sub.upgrade(), sh_sub.upgrade())
                     {
-                        let shell_ref = shell.read(app);
-                        let still_same_ws = shell_ref.state.store.active_workspace().id
-                            == ws_id_submit
-                            && !shell_ref.state.store.is_readonly_sqlite();
-                        if still_same_ws && !prompt.read(app).deleting && value == expected_submit {
+                        let prompt_state = prompt.read(app);
+                        let target_ok = prompt_state.target_ws_id.as_deref()
+                            == Some(ws_id_submit.as_str())
+                            && !prompt_state.leave
+                            && !prompt_state.deleting;
+                        let shell_ok = delete_workspace_prompt_matches(
+                            shell.read(app),
+                            Some(ws_id_submit.as_str()),
+                            false,
+                        );
+                        if target_ok && shell_ok && value == expected_submit {
                             confirm_delete_or_leave(
                                 &prompt, &selection, &shell, false, window, app,
                             );
+                        } else if !prompt.read(app).deleting && (!target_ok || !shell_ok) {
+                            DeleteWorkspacePrompt::force_close(&prompt, window, app);
                         }
                     }
                 }),
@@ -542,11 +558,21 @@ pub(super) fn render_delete_confirm_overlay(
         if let (Some(prompt), Some(selection), Some(shell)) =
             (p_acc.upgrade(), sel_acc.upgrade(), sh_acc.upgrade())
         {
-            let is_leave = prompt.read(app).leave;
-            let shell_ref = shell.read(app);
-            let still_writable = !prompt.read(app).deleting
-                && !shell_ref.state.store.is_readonly_sqlite()
-                && shell_ref.state.store.active_workspace().id == acc_ws_id;
+            let (is_leave, deleting, target_ok) = {
+                let state = prompt.read(app);
+                (
+                    state.leave,
+                    state.deleting,
+                    state.target_ws_id.as_deref() == Some(acc_ws_id.as_str()),
+                )
+            };
+            let still_writable = !deleting
+                && target_ok
+                && delete_workspace_prompt_matches(
+                    shell.read(app),
+                    Some(acc_ws_id.as_str()),
+                    is_leave,
+                );
             let live_matches = is_leave
                 || acc_input.as_ref().is_some_and(|input| {
                     let field = input.read(app);
@@ -554,6 +580,8 @@ pub(super) fn render_delete_confirm_overlay(
                 });
             if still_writable && live_matches {
                 confirm_delete_or_leave(&prompt, &selection, &shell, is_leave, window, app);
+            } else if !deleting && !still_writable {
+                DeleteWorkspacePrompt::force_close(&prompt, window, app);
             }
         }
     });
@@ -589,18 +617,21 @@ pub(super) fn render_delete_confirm_overlay(
         let Some(shell) = ksh.upgrade() else {
             return;
         };
-        let is_leave = prompt.read(app).leave;
+        let (is_leave, target_ok) = {
+            let state = prompt.read(app);
+            (
+                state.leave,
+                state.target_ws_id.as_deref() == Some(key_ws_id.as_str()),
+            )
+        };
         let matches = is_leave
             || key_input.as_ref().is_some_and(|input| {
                 let field = input.read(app);
                 !field.is_composing() && field.text() == key_expected
             });
-        let writable = {
-            let shell_ref = shell.read(app);
-            !shell_ref.state.store.is_readonly_sqlite()
-                && shell_ref.state.store.active_workspace().id == key_ws_id
-                && matches
-        };
+        let writable = target_ok
+            && delete_workspace_prompt_matches(shell.read(app), Some(key_ws_id.as_str()), is_leave)
+            && matches;
         let buttons = prompt.read(app).buttons.clone();
         if let Some(ref input_fh) = input_focus {
             let modifiers = &event.keystroke.modifiers;
