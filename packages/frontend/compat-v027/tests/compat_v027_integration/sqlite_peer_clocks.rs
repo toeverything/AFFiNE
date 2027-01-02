@@ -341,7 +341,7 @@ async fn remote_update_on_a_pushed_unopened_doc_moves_pushed_clock_without_a_loa
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_connect_requires_a_peer_and_exact_acks_advance_only_covered_rows() {
     let dir = temp_dir("acked-local");
     let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws")

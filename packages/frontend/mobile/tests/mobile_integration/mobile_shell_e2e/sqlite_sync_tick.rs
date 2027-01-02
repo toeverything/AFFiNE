@@ -85,7 +85,7 @@ fn mount_connected_shell(
     (app, platform, window, completed)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
     const DOCS: usize = 20;
     let base_dir =
@@ -271,7 +271,7 @@ async fn mobile_cloud_connect_requires_peer_and_ticks_advance_unopened_docs() {
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tick_projects_interleaved_peer_and_shell_edits_to_the_same_page() {
     use blocksuite_playground_doc::{
         schema::{BlockSpec, ParagraphType},
@@ -522,7 +522,7 @@ async fn switching_before_the_first_tick_saves_the_new_page_and_title() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_wake_and_an_edit_with_a_ready_peer_tick_at_once_and_an_offline_edit_waits_for_the_timer()
  {
     let base_dir =
@@ -601,7 +601,7 @@ async fn a_host_wake_and_an_edit_with_a_ready_peer_tick_at_once_and_an_offline_e
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_wake_delivers_awareness_to_the_embedded_editor_and_disconnect_clears_it() {
     use affine_client::auth::AccountAccess;
     use affine_mobile::state::MobileAccountInfo;

@@ -199,7 +199,11 @@ fn sidebar_new_doc_controls_flush_persistence_immediately() {
         schema::{BlockSpec, ParagraphType},
     };
 
-    let rt = tokio::runtime::Builder::new_current_thread()
+    // `SqliteSyncHost::save_local` runs `Handle::block_on` from a scoped worker thread; a
+    // `current_thread` runtime does not drive spawned `sqlx` pool tasks or timers there and can
+    // deadlock under concurrency.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
@@ -413,6 +417,8 @@ fn sidebar_new_doc_controls_flush_persistence_immediately() {
             "new doc {fav_doc_id} from Favorites '+' must flush to ConnectedWorkspace SQLite immediately"
         );
 
+        app.shell(|view, _, _| view.disconnect_workspace().unwrap());
+        drop(app);
         rt.block_on(sqlite.close());
     }
 

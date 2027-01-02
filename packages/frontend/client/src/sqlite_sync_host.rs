@@ -25,6 +25,10 @@ impl SqliteSyncHost {
         url: String,
         runtime: Handle,
     ) -> Self {
+        debug_assert!(
+            runtime.runtime_flavor() != tokio::runtime::RuntimeFlavor::CurrentThread,
+            "SqliteSyncHost requires a multi-threaded Tokio runtime because Handle::spawn/block_on from worker threads cannot drive a current_thread runtime"
+        );
         Self {
             store,
             transport,
@@ -163,5 +167,24 @@ mod tests {
             .await
             .unwrap();
         assert!(reopened.is_doc_loaded(doc.id.as_str()));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "SqliteSyncHost requires a multi-threaded Tokio runtime")]
+    fn new_rejects_current_thread_runtime() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let store = Arc::new(
+            rt.block_on(async { SqliteWorkspaceStore::open_in_memory("local").await.unwrap() }),
+        );
+        let _host = SqliteSyncHost::new(
+            store,
+            Arc::new(Mutex::new(MemoryHostBridge::new(HostKind::Native, "test"))),
+            String::new(),
+            rt.handle().clone(),
+        );
     }
 }

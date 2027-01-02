@@ -6642,7 +6642,8 @@ fn a_bridge_of_another_workspace_or_account_leaves_the_attached_bridge() {
         seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-12"),
         None,
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
@@ -6652,7 +6653,7 @@ fn a_bridge_of_another_workspace_or_account_leaves_the_attached_bridge() {
             .unwrap()
     }));
     let host = affine_client::SqliteSyncHost::new(
-        store,
+        store.clone(),
         Arc::new(Mutex::new(affine_client::MemoryHostBridge::new(
             HostKind::Native,
             "mobile",
@@ -6716,4 +6717,7 @@ fn a_bridge_of_another_workspace_or_account_leaves_the_attached_bridge() {
         })
     })
     .unwrap();
+    drop(host);
+    drop(app);
+    runtime.block_on(store.close());
 }

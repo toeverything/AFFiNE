@@ -120,11 +120,19 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
     };
     assert!(alice_dir.join("ws.db").is_file());
 
-    // This runtime runs the open of the first window only while the test drives it.
-    let paused = tokio::runtime::Builder::new_current_thread()
+    // Hold the sole worker thread so the open stays pending until after the discard runs.
+    let paused = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_all()
         .build()
         .expect("runtime");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    paused.spawn(async move {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+    });
+    entered_rx.recv().expect("worker parked on latch");
     let state = shared(&dir, &paused, &server);
     let (mut first, mut second) = (
         NativeCloudHost::new(state.clone()),
@@ -146,6 +154,7 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
     ))
     .expect("discard alice");
     assert!(!alice_dir.exists());
+    drop(release_tx);
     assert!(
         paused.block_on(open).is_err(),
         "the overtaken open handed out a replica"
@@ -171,11 +180,19 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
 fn a_replica_open_that_its_caller_drops_closes_its_database() {
     let dir = fresh_dir("dropped-open");
     let server = Arc::new(Server::default());
-    // This runtime runs the open only while the test drives it.
-    let paused = tokio::runtime::Builder::new_current_thread()
+    // Hold the sole worker thread so the open stays pending until the caller drops it.
+    let paused = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_all()
         .build()
         .expect("runtime");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    paused.spawn(async move {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+    });
+    entered_rx.recv().expect("worker parked on latch");
     let mut open = Box::pin(Replica::open(
         dir.clone(),
         scope("alice"),
@@ -192,6 +209,7 @@ fn a_replica_open_that_its_caller_drops_closes_its_database() {
             .is_pending()
     );
     drop(open);
+    drop(release_tx);
     let handle = paused.handle().clone();
     paused.block_on(async {
         while handle.metrics().num_alive_tasks() > 0 {
