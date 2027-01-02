@@ -1,6 +1,9 @@
 //! Active device session listing and revocation actions for the `Account` sheet.
 
-use affine_client::{AccountAccess, AuthEffect, ClientError, SignOutChoice, auth::SignOutProgress};
+use affine_client::{
+    AccountAccess, AuthEffect, AuthError, ClientError, SignOutChoice, auth::SignOutProgress,
+    remote::RemoteError,
+};
 use affine_i18n::Key;
 use affine_store::AccountScope;
 
@@ -45,22 +48,33 @@ impl MobileShellView {
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
             return;
         };
+        let auth_epoch = self.state.cloud.session_epoch_for(&scope);
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
             return;
         };
         cx.spawn(async move |view, cx| {
             let sessions = match checkout.as_mut() {
-                Some(host) => host.account_sessions(&scope).await.ok(),
+                Some(host) => Some(host.account_sessions(&scope).await),
                 None => None,
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 shell.state.cloud.finish_cloud_request(req_gen);
-                if let Some(list) = sessions
-                    && shell.state.cloud.effective_access(&scope) == AccountAccess::Active
-                {
-                    shell.state.cloud.active_sessions.insert(scope, list);
+                match sessions {
+                    Some(Ok(list))
+                        if shell.state.cloud.effective_access(&scope) == AccountAccess::Active
+                            && shell.state.cloud.session_epoch_for(&scope) == auth_epoch =>
+                    {
+                        shell.state.cloud.active_sessions.insert(scope, list);
+                    }
+                    Some(Err(ref err)) => {
+                        let now_ms = shell.now_ms(cx);
+                        shell
+                            .state
+                            .forward_remote_auth_error(&scope, auth_epoch, None, err, now_ms);
+                    }
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -268,7 +282,8 @@ impl MobileShellView {
         }
     }
 
-    /// Resume a `WaitUntilSynced` revoke-all or revoke-current flow once pending updates reach 0.
+    /// Resume a `WaitUntilSynced` sign-out or revoke flow once the account is active, every cloud
+    /// workspace is synced without auth/error interruption, and pending updates reach 0.
     pub fn maybe_resume_waiting_sign_out(&mut self, cx: &mut ui::Context<Self>) -> bool {
         let Some(waiting) = self.state.cloud.pending_wait_for_sync_sign_out.clone() else {
             return false;
@@ -283,24 +298,38 @@ impl MobileShellView {
                 .cancel_waiting_sign_out_for_scope(&waiting.scope);
             return false;
         }
-        if self.state.pending_updates_for_scope(&waiting.scope) > 0
+        let has_unsynced_workspace = self.state.workspace_store.iter().any(|ws| {
+            workspace_account_scope(ws).as_ref() == Some(&waiting.scope)
+                && ws.summary.is_cloud
+                && !matches!(ws.sync_status, affine_client::WorkspaceSyncStatus::Synced)
+        });
+        if access != AccountAccess::Active
+            || has_unsynced_workspace
+            || self.state.pending_updates_for_scope(&waiting.scope) > 0
             || self.state.cloud.cloud_request_in_flight
             || self.cloud_host.is_none()
         {
             return false;
         }
-        self.state.cloud.pending_wait_for_sync_sign_out = None;
         let now_ms = self.now_ms(cx);
-        self.spawn_guarded_revoke_sessions(
-            waiting.scope,
-            waiting.session_epoch,
-            0,
-            None,
-            waiting.kind,
-            now_ms,
-            cx,
-        );
-        true
+        let prev_error = self.state.cloud.sign_out_error.clone();
+        let started = match waiting.kind {
+            PendingSignOutKind::SignOut => self.spawn_sign_out(waiting.scope, 0, None, now_ms, cx),
+            PendingSignOutKind::RevokeCurrentDevice | PendingSignOutKind::RevokeAllDevices => self
+                .spawn_guarded_revoke_sessions(
+                    waiting.scope,
+                    waiting.session_epoch,
+                    0,
+                    None,
+                    waiting.kind,
+                    now_ms,
+                    cx,
+                ),
+        };
+        if !started {
+            self.state.cloud.sign_out_error = prev_error;
+        }
+        started
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -313,19 +342,19 @@ impl MobileShellView {
         kind: PendingSignOutKind,
         now_ms: f64,
         cx: &mut ui::Context<Self>,
-    ) {
+    ) -> bool {
         let all_devices = kind == PendingSignOutKind::RevokeAllDevices;
         let locale = self.state.locale();
         let Some(shared) = self.cloud_host.clone() else {
             let locale = self.state.locale();
             self.state.cloud.sign_out_error =
                 Some(Key::CloudSignInServerError.t(locale).to_owned());
-            return;
+            return false;
         };
         if self.state.cloud.session_epoch_for(&scope) != expected_epoch {
             self.state.cloud.clear_pending_sign_out_prompt();
             self.state.close_sheet(now_ms);
-            return;
+            return false;
         }
         let cleanup_pending = self
             .state
@@ -341,21 +370,30 @@ impl MobileShellView {
                 live_pending,
                 now_ms,
             );
-            return;
+            return false;
         }
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
             let locale = self.state.locale();
             self.state.cloud.sign_out_error = Some(Key::SettingsCloudErrBusy.t(locale).to_owned());
-            return;
+            return false;
         };
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
             let locale = self.state.locale();
             self.state.cloud.sign_out_error = Some(Key::SettingsCloudErrBusy.t(locale).to_owned());
-            return;
+            return false;
         };
-        // Only clear the prompt state once the async request actually owns the host.
+        // Only clear prompt and waiting sign-out state once the async request owns the host.
         self.state.cloud.clear_pending_sign_out_prompt();
+        if self
+            .state
+            .cloud
+            .pending_wait_for_sync_sign_out
+            .as_ref()
+            .is_some_and(|w| w.scope == scope)
+        {
+            self.state.cloud.pending_wait_for_sync_sign_out = None;
+        }
         self.state.cloud.sign_out_error = None;
         let mut auth = self.state.cloud.checkout_auth();
 
@@ -363,10 +401,10 @@ impl MobileShellView {
             enum RevokeOutcome {
                 Progress(SignOutProgress),
                 LocalCopiesSavedThenSignedOut(Vec<WorkspaceData>, SignOutProgress),
-                Err(String),
+                Err(String, Option<RemoteError>),
             }
             let outcome = match checkout.as_mut().and_then(|h| h.session_and_vault()) {
-                None => RevokeOutcome::Err(Key::CloudSignInServerError.t(locale).to_owned()),
+                None => RevokeOutcome::Err(Key::CloudSignInServerError.t(locale).to_owned(), None),
                 Some((port, vault)) => {
                     let initial = if all_devices {
                         auth.revoke_all_sessions(vault, port, &scope, pending_count, choice)
@@ -376,12 +414,16 @@ impl MobileShellView {
                             .await
                     };
                     match initial {
-                        Err(err) => RevokeOutcome::Err(format_revoke_auth_error(
-                            &err,
-                            now_ms as i64,
-                            locale,
-                            all_devices,
-                        )),
+                        Err(err) => {
+                            let remote = match &err {
+                                AuthError::Remote(r) => Some(r.clone()),
+                                _ => None,
+                            };
+                            RevokeOutcome::Err(
+                                format_revoke_auth_error(&err, now_ms as i64, locale, all_devices),
+                                remote,
+                            )
+                        }
                         Ok(SignOutProgress::SavingLocalCopy { effects }) => {
                             let should_save = effects.iter().any(|e| {
                                 matches!(e, AuthEffect::SaveLocalCopy { scope: s } if *s == scope)
@@ -430,7 +472,7 @@ impl MobileShellView {
                             match persist_res {
                                 Err(msg) => {
                                     auth.cancel_pending_sign_out(&scope);
-                                    RevokeOutcome::Err(msg)
+                                    RevokeOutcome::Err(msg, None)
                                 }
                                 Ok(()) => {
                                     let new_pending = view
@@ -456,6 +498,7 @@ impl MobileShellView {
                                             auth.cancel_pending_sign_out(&scope);
                                             RevokeOutcome::Err(
                                                 Key::CloudSignInServerError.t(locale).to_owned(),
+                                                None,
                                             )
                                         }
                                         Some((port, vault)) => {
@@ -484,12 +527,19 @@ impl MobileShellView {
                                                 ),
                                                 Ok(progress) => RevokeOutcome::Progress(progress),
                                                 Err(err) => {
-                                                    RevokeOutcome::Err(format_revoke_auth_error(
-                                                        &err,
-                                                        now_ms as i64,
-                                                        locale,
-                                                        all_devices,
-                                                    ))
+                                                    let remote = match &err {
+                                                        AuthError::Remote(r) => Some(r.clone()),
+                                                        _ => None,
+                                                    };
+                                                    RevokeOutcome::Err(
+                                                        format_revoke_auth_error(
+                                                            &err,
+                                                            now_ms as i64,
+                                                            locale,
+                                                            all_devices,
+                                                        ),
+                                                        remote,
+                                                    )
                                                 }
                                             }
                                         }
@@ -507,8 +557,19 @@ impl MobileShellView {
                 let needs_reauth = auth.access(&scope) == AccountAccess::ReauthRequired;
                 shell.state.cloud.return_auth(auth);
                 let is_current = shell.state.cloud.finish_cloud_request(req_gen);
-                if cleanup_pending || needs_reauth {
+                if (cleanup_pending || needs_reauth)
+                    && shell.state.cloud.session_epoch_for(&scope) == expected_epoch
+                {
                     shell.state.mark_account_reauth_required(&scope);
+                }
+                if let RevokeOutcome::Err(_, Some(ref remote_err)) = outcome {
+                    shell.state.forward_remote_auth_error(
+                        &scope,
+                        expected_epoch,
+                        None,
+                        remote_err,
+                        now_ms,
+                    );
                 }
                 match outcome {
                     RevokeOutcome::LocalCopiesSavedThenSignedOut(
@@ -566,9 +627,11 @@ impl MobileShellView {
                             });
                         shell.state.close_sheet(now_ms);
                     }
-                    RevokeOutcome::Err(msg) if is_current => {
+                    RevokeOutcome::Err(msg, _) if is_current => {
                         shell.state.cloud.sign_out_error = Some(msg);
-                        if pending_count > 0 || cleanup_pending {
+                        if (pending_count > 0 || cleanup_pending)
+                            && shell.state.cloud.effective_access(&scope) != AccountAccess::Sealed
+                        {
                             shell.state.cloud.pending_sign_out_scope = Some(scope);
                             shell.state.cloud.pending_sign_out_guard =
                                 Some(affine_client::AuthCoordinator::sign_out_guard(
@@ -584,6 +647,7 @@ impl MobileShellView {
             });
         })
         .detach();
+        true
     }
 
     fn execute_device_revoke(
@@ -599,24 +663,36 @@ impl MobileShellView {
         let Some(req_gen) = self.state.cloud.begin_cloud_request() else {
             return;
         };
+        let auth_epoch = self.state.cloud.session_epoch_for(&scope);
         let Some(mut checkout) = HostCheckout::take(&shared) else {
             self.state.cloud.finish_cloud_request(req_gen);
             return;
         };
         cx.spawn(async move |view, cx| {
             let mut err_msg = None;
+            let mut auth_err = None;
             let mut revoked = false;
             match checkout.as_mut() {
                 None => err_msg = Some(Key::CloudSignInServerError.t(locale).to_owned()),
                 Some(host) => match host.revoke_account_session(&scope, &session_id).await {
                     Ok(()) => revoked = true,
                     Err(err) => {
-                        err_msg = Some(format_client_error(&ClientError::Remote(err), locale));
+                        err_msg = Some(format_client_error(
+                            &ClientError::Remote(err.clone()),
+                            locale,
+                        ));
+                        auth_err = Some(err);
                     }
                 },
             }
             let refreshed = match (revoked, checkout.as_mut()) {
-                (true, Some(host)) => host.account_sessions(&scope).await.ok(),
+                (true, Some(host)) => match host.account_sessions(&scope).await {
+                    Ok(list) => Some(list),
+                    Err(err) => {
+                        auth_err = Some(err);
+                        None
+                    }
+                },
                 _ => None,
             };
             drop(checkout);
@@ -629,6 +705,12 @@ impl MobileShellView {
                     refreshed,
                     err_msg,
                 );
+                if let Some(ref err) = auth_err {
+                    let now_ms = shell.now_ms(cx);
+                    shell
+                        .state
+                        .forward_remote_auth_error(&scope, auth_epoch, None, err, now_ms);
+                }
                 cx.notify();
             });
         })

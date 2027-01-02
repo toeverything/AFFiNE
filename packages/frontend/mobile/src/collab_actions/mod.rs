@@ -23,6 +23,7 @@ use affine_client::{
     },
 };
 use affine_i18n::Key;
+use affine_store::AccountScope;
 use ui::{AsyncApp, ClipboardItem, Context, WeakEntity};
 
 use crate::{
@@ -74,6 +75,31 @@ pub(crate) async fn wait_for_host(
         }
     }
     HostTurn::Busy
+}
+
+/// Account and optional workspace ownership of a collaboration request, used to forward
+/// `SessionExpired`, `AccountDeleted`, and workspace-scoped `PermissionRevoked` errors to
+/// `MobileAppState::forward_remote_auth_error`.
+#[derive(Clone, Debug)]
+pub(crate) struct CollabAuthTarget {
+    pub(crate) scope: AccountScope,
+    pub(crate) workspace_id: Option<String>,
+}
+
+impl CollabAuthTarget {
+    pub(crate) fn workspace(scope: AccountScope, workspace_id: String) -> Self {
+        Self {
+            scope,
+            workspace_id: Some(workspace_id),
+        }
+    }
+
+    pub(crate) fn account(scope: AccountScope) -> Self {
+        Self {
+            scope,
+            workspace_id: None,
+        }
+    }
 }
 
 pub(crate) enum CollabError {
@@ -182,11 +208,13 @@ impl MobileShellView {
     /// the host that a background read holds (`wait_for_host`).
     pub(crate) fn spawn_collab(
         &mut self,
+        auth_target: CollabAuthTarget,
         request: CollabRequest,
         apply: CollabApply,
         cx: &mut Context<Self>,
     ) {
         self.spawn_collab_commit(
+            auth_target,
             request,
             Box::new(|shell, result, current, cx| {
                 if current {
@@ -201,6 +229,7 @@ impl MobileShellView {
     /// newer panel replaced the panel of the request.
     pub(crate) fn spawn_collab_commit(
         &mut self,
+        auth_target: CollabAuthTarget,
         request: CollabRequest,
         commit: CollabCommit,
         cx: &mut Context<Self>,
@@ -212,6 +241,7 @@ impl MobileShellView {
         let Some(generation) = self.state.collab.begin() else {
             return;
         };
+        let auth_epoch = self.state.cloud.session_epoch_for(&auth_target.scope);
         let first = HostCheckout::take(&shared);
         cx.spawn(async move |view, cx| {
             let mut generation = generation;
@@ -240,6 +270,16 @@ impl MobileShellView {
             let _ = view.update(cx, |shell, cx| {
                 let current = shell.state.collab.finish(generation);
                 if let Some(result) = result {
+                    if let Err(CollabError::Remote(ref err)) = result {
+                        let now_ms = shell.now_ms(cx);
+                        shell.state.forward_remote_auth_error(
+                            &auth_target.scope,
+                            auth_epoch,
+                            auth_target.workspace_id.as_deref(),
+                            err,
+                            now_ms,
+                        );
+                    }
                     commit(shell, result, current, cx);
                 }
                 shell.resume_collab_sheet(cx);
@@ -327,7 +367,9 @@ impl MobileShellView {
             panel.workspace_id.clone(),
             panel.doc_id.clone(),
         );
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = publication_port(host)?;
@@ -367,7 +409,9 @@ impl MobileShellView {
             panel.workspace_id.clone(),
             panel.doc_id.clone(),
         );
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = publication_port(host)?;

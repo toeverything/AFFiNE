@@ -10,7 +10,7 @@ use affine_client::{
         CloudCopySource, Confirmation, NoReferences, RootCheck, SourceBlob, SourceDoc,
         SourceFuture, TargetView,
     },
-    remote::CatalogPort,
+    remote::{CatalogPort, RemoteError},
 };
 use affine_store::AccountScope;
 use blocksuite_playground_doc::{
@@ -535,22 +535,31 @@ pub(crate) async fn complete_saving_local_copy_sign_out_on_host(
     copies: Vec<WorkspaceData>,
     now_ms: i64,
     locale: Locale,
-) -> Result<(Vec<WorkspaceData>, SignOutProgress), String> {
+) -> Result<(Vec<WorkspaceData>, SignOutProgress), (String, Option<RemoteError>)> {
     let should_save = effects
         .iter()
         .any(|e| matches!(e, AuthEffect::SaveLocalCopy { scope: s } if *s == *scope));
-    if should_save {
-        host.persist_local_copy(scope, &copies).await?;
+    if should_save && let Err(msg) = host.persist_local_copy(scope, &copies).await {
+        return Err((msg, None));
     }
     let Some((port, vault)) = host.session_and_vault() else {
-        return Err(affine_i18n::Key::CloudSignInServerError
-            .t(locale)
-            .to_owned());
+        return Err((
+            affine_i18n::Key::CloudSignInServerError
+                .t(locale)
+                .to_owned(),
+            None,
+        ));
     };
     let final_progress = auth
         .complete_local_copy_sign_out(vault, port, scope)
         .await
-        .map_err(|e| format_auth_error(&e, now_ms, locale))?;
+        .map_err(|e| {
+            let remote = match &e {
+                affine_client::AuthError::Remote(r) => Some(r.clone()),
+                _ => None,
+            };
+            (format_auth_error(&e, now_ms, locale), remote)
+        })?;
     Ok((copies, final_progress))
 }
 
@@ -683,8 +692,9 @@ impl MobileAppState {
                     locale,
                 )
                 .await
-                .inspect_err(|err| {
+                .map_err(|(err, _)| {
                     self.cloud.sign_out_error = Some(err.clone());
+                    err
                 })?;
                 self.insert_local_copies(saved_copies);
                 self.remove_account_and_cloud_workspaces(scope, false, now_ms);

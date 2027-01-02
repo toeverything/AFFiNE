@@ -318,6 +318,7 @@ impl MobileShellView {
                             self.native_auth.request = None;
                             self.state.cloud.native_sign_in_step = None;
                             self.state.cloud.native_sign_in_busy = false;
+                            self.state.restore_native_signed_in_access(&scope);
                             self.play_haptic(4);
                         }
                         if load_catalog || signed_in {
@@ -330,22 +331,25 @@ impl MobileShellView {
                                 signed_in,
                             );
                         }
-                        if let Some(account) = self.state.cloud.accounts.get_mut(&scope) {
-                            account.access = AccountAccess::Active;
-                        }
-                        if signed_in {
-                            self.persist_native_account();
-                        } else if self.state.cloud.active_account.is_none()
-                            || restored
-                                && self.native_auth.preferred_account.as_ref() == Some(&scope)
-                        {
-                            self.state.cloud.active_account = Some(scope.clone());
+                        let is_active =
+                            self.state.cloud.effective_access(&scope) == AccountAccess::Active;
+                        if is_active {
+                            if signed_in {
+                                self.persist_native_account();
+                            } else if self.state.cloud.active_account.is_none()
+                                || restored
+                                    && self.native_auth.preferred_account.as_ref() == Some(&scope)
+                            {
+                                self.state.cloud.active_account = Some(scope.clone());
+                            }
                         }
                         self.state.sync_account_settings();
-                        if load_catalog || signed_in {
-                            self.refresh_native_catalog(scope, restored, cx);
-                        } else if self.server_features_used() {
-                            self.ensure_account_server_features(scope, cx);
+                        if is_active {
+                            if load_catalog || signed_in {
+                                self.refresh_native_catalog(scope, restored, cx);
+                            } else if self.server_features_used() {
+                                self.ensure_account_server_features(scope, cx);
+                            }
                         }
                     }
                     Some(access @ ("vault_locked" | "reauth_required")) => {

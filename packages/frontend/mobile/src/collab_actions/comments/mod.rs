@@ -237,13 +237,24 @@ impl MobileShellView {
                 (None, _) if host_held => (None, Some(Err(RemoteError::TransientNetwork.into()))),
                 (None, _) => (None, Some(Err(CollabError::NotConnected))),
                 (Some(port), CommentAction::Sync) => {
-                    let perm_state = if fetch_permissions {
+                    let (perm_state, perm_err) = if fetch_permissions {
                         let res = port.comment_permissions(request.scope(), &target).await;
-                        Some(CommentPermissionsState::from_result(res.as_ref().copied()))
+                        let auth_err = res.as_ref().err().cloned().filter(|err| {
+                            matches!(
+                                err,
+                                RemoteError::SessionExpired | RemoteError::AccountDeleted
+                            )
+                        });
+                        (
+                            Some(CommentPermissionsState::from_result(res.as_ref().copied())),
+                            auth_err,
+                        )
                     } else {
-                        None
+                        (None, None)
                     };
-                    if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
+                    if let Some(err) = perm_err {
+                        (perm_state, Some(Err(CollabError::Remote(err))))
+                    } else if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
                         (perm_state, Some(Ok(Answer::ReadDenied)))
                     } else {
                         let current = request.clone();
@@ -266,13 +277,24 @@ impl MobileShellView {
                 }
                 (Some(port), CommentAction::List) => {
                     let scope = request.scope();
-                    let perm_state = if fetch_permissions {
+                    let (perm_state, perm_err) = if fetch_permissions {
                         let res = port.comment_permissions(scope, &target).await;
-                        Some(CommentPermissionsState::from_result(res.as_ref().copied()))
+                        let auth_err = res.as_ref().err().cloned().filter(|err| {
+                            matches!(
+                                err,
+                                RemoteError::SessionExpired | RemoteError::AccountDeleted
+                            )
+                        });
+                        (
+                            Some(CommentPermissionsState::from_result(res.as_ref().copied())),
+                            auth_err,
+                        )
                     } else {
-                        None
+                        (None, None)
                     };
-                    let res = if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
+                    let res = if let Some(err) = perm_err {
+                        Some(Err(CollabError::Remote(err)))
+                    } else if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
                         Some(Ok(Answer::ReadDenied))
                     } else {
                         let work = async {
@@ -356,7 +378,7 @@ impl MobileShellView {
                     (&request, &target, epoch),
                     &composer,
                     (revision, &sent_raw),
-                    (!mutation, allow_doc_mark),
+                    allow_doc_mark,
                     cx,
                 );
                 cx.notify();
@@ -372,12 +394,17 @@ impl MobileShellView {
         (request, target, epoch): (&ScopedRequest, &CommentTarget, Option<u64>),
         composer: &CommentComposer,
         (revision, sent_raw): (u64, &str),
-        (is_read, allow_doc_mark): (bool, bool),
+        allow_doc_mark: bool,
         cx: &mut Context<Self>,
     ) {
         let epoch_current = epoch == self.state.cloud.session_epoch_for(request.scope());
         if !epoch_current {
             return;
+        }
+        let now_ms = self.now_ms(cx);
+        if let Some(Err(CollabError::Remote(ref err))) = result {
+            self.state
+                .forward_remote_auth_error(request.scope(), epoch, None, err, now_ms);
         }
         let current = self.comment_context_current(request, target)
             && self.state.discussion.comments.session.accepts(request);
@@ -477,10 +504,8 @@ impl MobileShellView {
                     comments
                         .permissions
                         .revoke(request.scope().clone(), target.clone(), epoch);
-                    if is_read {
-                        comments.apply_read_denial();
-                        self.state.discussion.comment_field.clear();
-                    }
+                    comments.apply_read_denial();
+                    self.state.discussion.comment_field.clear();
                 }
                 let comments = &mut self.state.discussion.comments;
                 comments.message = Some(message);

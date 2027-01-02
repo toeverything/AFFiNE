@@ -1,6 +1,7 @@
 //! Integration tests for `affine-mobile` in a single test binary.
 
 mod a11y_parity;
+mod auth_forwarding;
 mod cloud_shell;
 mod collab_shell;
 mod contributed_actions;

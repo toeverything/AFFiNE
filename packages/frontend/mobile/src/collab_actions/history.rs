@@ -7,7 +7,7 @@ use blocksuite_playground_doc::session::PageDocSession;
 use ui::Context;
 use ui_i18n::Locale;
 
-use super::{CollabReply, CollabResult, HostHistoryPort, history_port};
+use super::{CollabAuthTarget, CollabReply, CollabResult, HostHistoryPort, history_port};
 use crate::{
     MobileShellView,
     state::{CollabMessage, HISTORY_PAGE_SIZE, HistoryTab, MobileSheet, RestoreStep},
@@ -60,7 +60,9 @@ impl MobileShellView {
             panel.workspace_id.clone(),
             panel.doc_id.clone(),
         );
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = history_port(host)?;
@@ -137,7 +139,9 @@ impl MobileShellView {
             panel.workspace_id.clone(),
             panel.doc_id.clone(),
         );
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = history_port(host)?;
@@ -326,7 +330,9 @@ impl MobileShellView {
             }
         };
         panel.restore = RestoreStep::Restoring;
+        let auth_target = CollabAuthTarget::workspace(scope, ws);
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let mut port = HostHistoryPort(history_port(host)?);

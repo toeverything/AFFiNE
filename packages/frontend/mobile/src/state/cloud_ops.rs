@@ -558,6 +558,8 @@ impl MobileAppState {
             .complete_sign_in(vault, grant)
             .await
             .map_err(|e| format_auth_error(&e, now_ms as i64, locale))?;
+        self.cloud.native_signed_in_scopes.remove(&scope);
+        self.cloud.reauth_required_scopes.remove(&scope);
         let email = self.cloud.email_field.text.trim().to_string();
         self.apply_signed_in_account(scope, &email, "Cloud", Some(session), now_ms, true);
         Ok(())
@@ -601,10 +603,20 @@ impl MobileAppState {
             .iter()
             .find(|s| CanonicalOrigin::parse(&s.base_url).ok().as_ref() == Some(&scope.origin))
             .map_or_else(|| self.cloud.selected_server_id.clone(), |s| s.id.clone());
+        let existing_access = self.cloud.accounts.get(&scope).map(|a| a.access);
+        let native_override = self.cloud.native_signed_in_scopes.contains(&scope);
         let is_sealed = self.cloud.shadow_sealed.contains(&(scope.clone(), None))
-            || self.cloud.auth.access(&scope) == AccountAccess::Sealed;
-        let is_expired =
-            !is_sealed && self.cloud.auth.access(&scope) == AccountAccess::ReauthRequired;
+            || self.cloud.auth.access(&scope) == AccountAccess::Sealed
+            || (!finish_sign_in && existing_access == Some(AccountAccess::Sealed));
+        let is_expired = !is_sealed
+            && ((!native_override
+                && self.cloud.auth.access(&scope) == AccountAccess::ReauthRequired)
+                || (!finish_sign_in
+                    && (existing_access == Some(AccountAccess::ReauthRequired)
+                        || self.cloud.reauth_required_scopes.contains(&scope))));
+        if finish_sign_in && !is_sealed && !is_expired {
+            self.cloud.reauth_required_scopes.remove(&scope);
+        }
         let access = if is_sealed {
             AccountAccess::Sealed
         } else if is_expired {
@@ -644,7 +656,7 @@ impl MobileAppState {
                 {
                     self.cloud.saved_local_copy_cache = None;
                 }
-            } else if let Some(epoch) = self.cloud.auth.session_epoch(&scope) {
+            } else if !native_override && let Some(epoch) = self.cloud.auth.session_epoch(&scope) {
                 self.cloud
                     .account_session_epochs
                     .insert(scope.clone(), epoch);
@@ -702,7 +714,7 @@ impl MobileAppState {
     ) {
         self.cloud.pending_device_revoke = None;
         self.cloud.pending_sign_out_kind = PendingSignOutKind::SignOut;
-        self.cloud.pending_sign_out_epoch = None;
+        self.cloud.pending_sign_out_epoch = self.cloud.session_epoch_for(scope);
         self.cloud.sign_out_error = None;
         match affine_client::AuthCoordinator::sign_out_guard(pending_count) {
             SignOutGuard::Clear => {

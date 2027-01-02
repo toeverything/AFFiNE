@@ -2,8 +2,8 @@
 //! EnableCloud switch commit handling, and stable workspace index tracking.
 
 use affine_client::{
-    AccountAccess, DEFAULT_CLOUD_SERVER_ID, DirectKind, Origin, Scope, SwitchCommit,
-    WorkspaceSyncStatus,
+    AccountAccess, DEFAULT_CLOUD_SERVER_ID, Scope, SwitchCommit, WorkspaceSyncStatus,
+    remote::RemoteError,
 };
 use affine_i18n::Key;
 use affine_store::{AccountScope, LOCAL_USER_ID};
@@ -11,7 +11,7 @@ use affine_store::{AccountScope, LOCAL_USER_ID};
 const LOCAL_PEER_DIR: &str = "local";
 
 use super::{
-    MobileAppState, MobileRoute, MobileSheet, PageSession, WorkspaceData, WorkspaceSummary,
+    MobileAppState, MobileSheet, WorkspaceData, WorkspaceSummary,
     cloud::{PendingAuthMutation, workspace_account_scope},
 };
 use ui_i18n::Locale;
@@ -61,13 +61,96 @@ pub(crate) fn workspace_pending_updates(ws: &WorkspaceData) -> usize {
 }
 
 impl MobileAppState {
-    /// Total pending unsynced updates across every cloud workspace owned by `scope`.
+    /// Total pending unsynced updates across every cloud workspace owned by `scope`,
+    /// preserving counts captured before `AuthRequired`/`Offline` overwrote `sync_status`.
     pub fn pending_updates_for_scope(&self, scope: &AccountScope) -> usize {
         self.workspace_store
             .iter()
             .filter(|ws| workspace_account_scope(ws).as_ref() == Some(scope))
-            .map(workspace_pending_updates)
+            .map(|ws| {
+                let preserved = self
+                    .cloud
+                    .preserved_pending_updates
+                    .get(&(scope.clone(), ws.summary.id.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                workspace_pending_updates(ws).max(preserved)
+            })
             .fold(0_usize, usize::saturating_add)
+    }
+
+    /// Forward a remote auth/permission error into the account and workspace lifecycle state
+    /// machine.
+    ///
+    /// - `SessionExpired`: marks `scope` as `ReauthRequired`.
+    /// - `AccountDeleted`: seals the entire account (`workspace_id = None`).
+    /// - `PermissionRevoked`: seals the target workspace when `workspace_id` is `Some(ws_id)`;
+    ///   non-workspace-scoped calls pass `None` so a single-resource denial never seals the
+    ///   whole account.
+    pub(crate) fn forward_remote_auth_error(
+        &mut self,
+        scope: &AccountScope,
+        expected_epoch: Option<u64>,
+        workspace_id: Option<&str>,
+        error: &RemoteError,
+        now_ms: f64,
+    ) -> bool {
+        if !self.cloud.accounts.contains_key(scope)
+            || self.cloud.session_epoch_for(scope) != expected_epoch
+        {
+            return false;
+        }
+        let handled = match error {
+            RemoteError::SessionExpired => {
+                self.mark_account_reauth_required(scope);
+                true
+            }
+            RemoteError::AccountDeleted => {
+                self.revoke_access(scope, None, now_ms);
+                true
+            }
+            RemoteError::PermissionRevoked => {
+                if let Some(ws_id) = workspace_id {
+                    self.revoke_access(scope, Some(ws_id), now_ms);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if handled {
+            let _ = self.follow_discussion_context(now_ms);
+        }
+        handled
+    }
+
+    /// Atomically clear account-level seal/expiry state before applying a fresh native sign-in
+    /// or re-sign-in for `scope`, keeping `shadow_sealed`, `cloud.auth`, and `cloud.accounts`
+    /// single-source consistent even when `auth_in_flight` is true.
+    pub(crate) fn restore_native_signed_in_access(&mut self, scope: &AccountScope) {
+        self.cloud.shadow_sealed.remove(&(scope.clone(), None));
+        self.cloud.reauth_required_scopes.remove(scope);
+        self.cloud.native_signed_in_scopes.insert(scope.clone());
+        self.cloud.pending_auth_mutations.retain(|mutation| {
+            !matches!(
+                mutation,
+                PendingAuthMutation::SessionExpired(s) if s == scope
+            ) && !matches!(
+                mutation,
+                PendingAuthMutation::PermissionRevoked {
+                    scope: s,
+                    workspace_id: None,
+                } if s == scope
+            )
+        });
+        if self.cloud.auth_in_flight {
+            self.cloud
+                .pending_auth_mutations
+                .push(PendingAuthMutation::RestoreAccess(scope.clone()));
+        } else {
+            let _ = self.cloud.auth.restore_access(scope, None);
+        }
     }
 
     pub fn mark_account_reauth_required(&mut self, scope: &AccountScope) {
@@ -82,9 +165,18 @@ impl MobileAppState {
             && info.access != AccountAccess::Sealed
         {
             info.access = AccountAccess::ReauthRequired;
+            self.cloud.reauth_required_scopes.insert(scope.clone());
         }
         for ws in &mut self.workspace_store {
             if workspace_account_scope(ws).as_ref() == Some(scope) && ws.summary.is_cloud {
+                let pending = ws.sync_status.pending_count();
+                if pending > 0 {
+                    self.cloud
+                        .preserved_pending_updates
+                        .entry((scope.clone(), ws.summary.id.clone()))
+                        .and_modify(|v| *v = (*v).max(pending))
+                        .or_insert(pending);
+                }
                 ws.sync_status = WorkspaceSyncStatus::AuthRequired;
             }
         }
@@ -95,10 +187,21 @@ impl MobileAppState {
         if let Some(info) = self.cloud.accounts.get_mut(scope)
             && info.access != AccountAccess::Sealed
         {
+            if info.access == AccountAccess::ReauthRequired {
+                self.cloud.reauth_required_scopes.insert(scope.clone());
+            }
             info.access = AccountAccess::VaultLocked;
         }
         for ws in &mut self.workspace_store {
             if workspace_account_scope(ws).as_ref() == Some(scope) && ws.summary.is_cloud {
+                let pending = ws.sync_status.pending_count();
+                if pending > 0 {
+                    self.cloud
+                        .preserved_pending_updates
+                        .entry((scope.clone(), ws.summary.id.clone()))
+                        .and_modify(|v| *v = (*v).max(pending))
+                        .or_insert(pending);
+                }
                 ws.sync_status = WorkspaceSyncStatus::Offline;
             }
         }
@@ -163,9 +266,6 @@ impl MobileAppState {
             && workspace_id.is_none_or(|id| id == self.active_workspace().summary.id);
         if active_revoked {
             let revoked_name = self.active_workspace().summary.name.clone();
-            self.page_overlay_active = false;
-            self.pending_delete_target = None;
-            self.close_sheet(now_ms);
             self.cloud.sealed_notice = Some(revoked_name);
         }
         // Drop sealed cloud workspaces from `workspace_store` so cross-account exposure is impossible.
@@ -181,6 +281,9 @@ impl MobileAppState {
             .collect();
         self.cloud
             .pending_onboarding_workspaces
+            .retain(|(s, id), _| !(s == scope && workspace_id.is_none_or(|target| target == id)));
+        self.cloud
+            .preserved_pending_updates
             .retain(|(s, id), _| !(s == scope && workspace_id.is_none_or(|target| target == id)));
         self.workspace_store.retain(|ws| {
             let same_scope = workspace_account_scope(ws).as_ref() == Some(scope);
@@ -264,11 +367,33 @@ impl MobileAppState {
         }
     }
 
+    pub(crate) fn update_preserved_pending_for_status(
+        &mut self,
+        scope: &AccountScope,
+        ws_id: &str,
+        prev_pending: usize,
+        next_status: &WorkspaceSyncStatus,
+    ) {
+        if matches!(next_status, WorkspaceSyncStatus::Synced) || next_status.pending_count() > 0 {
+            self.cloud
+                .preserved_pending_updates
+                .remove(&(scope.clone(), ws_id.to_owned()));
+        } else if prev_pending > 0 {
+            self.cloud
+                .preserved_pending_updates
+                .entry((scope.clone(), ws_id.to_owned()))
+                .and_modify(|v| *v = (*v).max(prev_pending))
+                .or_insert(prev_pending);
+        }
+    }
+
     pub(crate) fn apply_bridge_sync_status(&mut self, status: WorkspaceSyncStatus, now_ms: f64) {
         let Some(scope) = workspace_account_scope(self.active_workspace()) else {
             return;
         };
         let ws_id = self.active_workspace().summary.id.clone();
+        let prev_pending = self.active_workspace().sync_status.pending_count();
+        self.update_preserved_pending_for_status(&scope, &ws_id, prev_pending, &status);
         match status {
             WorkspaceSyncStatus::AuthRequired => self.mark_account_reauth_required(&scope),
             WorkspaceSyncStatus::PermissionRevoked => {
@@ -279,6 +404,7 @@ impl MobileAppState {
                     && info.access == AccountAccess::ReauthRequired
                 {
                     info.access = AccountAccess::Active;
+                    self.cloud.reauth_required_scopes.remove(&scope);
                 }
             }
             _ => {}
@@ -372,6 +498,11 @@ impl MobileAppState {
             now_ms,
         );
         self.cloud.accounts.remove(scope);
+        self.cloud.native_signed_in_scopes.remove(scope);
+        self.cloud.reauth_required_scopes.remove(scope);
+        self.cloud
+            .preserved_pending_updates
+            .retain(|(s, _), _| s != scope);
         self.cloud.active_sessions.remove(scope);
         self.cloud.account_session_epochs.remove(scope);
         self.cloud.pending_revoke_all_cleanup.remove(scope);
@@ -499,7 +630,10 @@ impl MobileAppState {
             if let Some(scope) = workspace_account_scope(ws) {
                 self.cloud
                     .pending_onboarding_workspaces
-                    .remove(&(scope, ws.scope.workspace_id.clone()));
+                    .remove(&(scope.clone(), ws.scope.workspace_id.clone()));
+                self.cloud
+                    .preserved_pending_updates
+                    .remove(&(scope, ws.summary.id.clone()));
             }
         }
         self.insert_local_copies(copies);
@@ -528,20 +662,7 @@ impl MobileAppState {
                             .is_none_or(|s| !self.cloud.is_workspace_sealed(&s, &ws.summary.id))
                 })
                 .unwrap_or(0);
-            self.active_workspace_idx = target_idx;
-            self.page_session = PageSession::default();
-            self.cloud.clear_collaborators();
-            self.active_workspace_mut().history = Default::default();
-            let ws_scope = self.active_workspace().scope.clone();
-            self.active_workspace_mut().history.push(
-                ws_scope,
-                affine_client::NavTarget::Home,
-                Origin::Direct(DirectKind::Home),
-                None,
-            );
-            self.route = MobileRoute::Home;
-            self.tab_anim_start_ms = now_ms;
-            self.sync_route_from_history();
+            self.apply_workspace_switch(target_idx, true, now_ms);
         }
     }
 
@@ -568,20 +689,7 @@ impl MobileAppState {
                 self.workspace_store.len() - 1
             }
         };
-        self.active_workspace_idx = idx;
-        self.page_session = PageSession::default();
-        self.cloud.clear_collaborators();
-        self.active_workspace_mut().history = Default::default();
-        let scope = self.active_workspace().scope.clone();
-        self.active_workspace_mut().history.push(
-            scope,
-            affine_client::NavTarget::Home,
-            Origin::Direct(DirectKind::Home),
-            None,
-        );
-        self.route = MobileRoute::Home;
-        self.tab_anim_start_ms = now_ms;
-        self.sync_route_from_history();
+        self.apply_workspace_switch(idx, true, now_ms);
     }
 }
 
@@ -690,5 +798,207 @@ mod tests {
             state.cloud.accounts.get(&scope).unwrap().access,
             AccountAccess::Active
         );
+    }
+
+    #[test]
+    fn forced_workspace_switch_resets_transient_state_on_remove_and_revoke() {
+        for revoke in [false, true] {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
+                user_id: "alice-2540".into(),
+            };
+            state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+            let cloud_ws = WorkspaceData::empty(
+                affine_client::Scope::new(&scope.user_id, scope.origin.as_str(), "ws-cloud-2540"),
+                WorkspaceSummary {
+                    id: "ws-cloud-2540".into(),
+                    name: "Cloud 2540".into(),
+                    doc_count: 0,
+                    is_cloud: true,
+                },
+                Locale::En,
+            );
+            state.workspace_store.push(cloud_ws);
+            let idx = state.workspace_store.len() - 1;
+            state.select_workspace(idx, 10.0);
+
+            let visit_before = state.workspace_visit;
+            state.pending_delete_target = Some(("ws-cloud-2540".into(), "doc-1".into()));
+            state.search_query = "stale query".into();
+            state.search_selection = 2..5;
+            state.search_reversed = true;
+            state.search_preedit = Some(0..2);
+            state.explorer_scroll_y = 120.0;
+            state.explorer_scroll_by_seq.insert(1, 80.0);
+            state.home_scroll_y = 90.0;
+            state.search_scroll_y = 60.0;
+            state.page_scroll_y = 45.0;
+            state.selected_journal_date = "2025-01-01".into();
+            state.page_overlay_active = true;
+            state.open_sheet_from(MobileSheet::DocActions, None, 20.0);
+            assert_eq!(state.active_sheet, MobileSheet::DocActions);
+
+            if revoke {
+                state.revoke_access(&scope, Some("ws-cloud-2540"), 30.0);
+            } else {
+                state.remove_account_and_cloud_workspaces(&scope, false, 30.0);
+            }
+
+            assert_eq!(
+                state.workspace_visit,
+                visit_before.wrapping_add(1),
+                "revoke={revoke}: workspace_visit must increment"
+            );
+            assert!(state.pending_delete_target.is_none());
+            assert!(state.search_query.is_empty());
+            assert_eq!(state.search_selection, 0..0);
+            assert!(!state.search_reversed);
+            assert!(state.search_preedit.is_none());
+            assert_eq!(state.explorer_scroll_y, 0.0);
+            assert!(state.explorer_scroll_by_seq.is_empty());
+            assert_eq!(state.home_scroll_y, 0.0);
+            assert_eq!(state.search_scroll_y, 0.0);
+            assert_eq!(state.page_scroll_y, 0.0);
+            assert_eq!(state.selected_journal_date, state.today_date);
+            assert!(!state.page_overlay_active);
+            assert_eq!(state.active_sheet, MobileSheet::None);
+        }
+    }
+
+    #[test]
+    fn forward_remote_auth_error_routes_by_error_scope_and_epoch() {
+        use affine_client::{AccountAccess, remote::RemoteError};
+
+        let cases = [
+            (
+                "session expired marks reauth",
+                RemoteError::SessionExpired,
+                Some("ws-1"),
+                true,
+                AccountAccess::ReauthRequired,
+                false,
+            ),
+            (
+                "account deleted seals whole account",
+                RemoteError::AccountDeleted,
+                Some("ws-1"),
+                true,
+                AccountAccess::Sealed,
+                true,
+            ),
+            (
+                "workspace permission revoked seals only workspace",
+                RemoteError::PermissionRevoked,
+                Some("ws-1"),
+                true,
+                AccountAccess::Active,
+                true,
+            ),
+            (
+                "account-wide permission revoked does not seal account",
+                RemoteError::PermissionRevoked,
+                None,
+                false,
+                AccountAccess::Active,
+                false,
+            ),
+            (
+                "transient network leaves account active",
+                RemoteError::TransientNetwork,
+                Some("ws-1"),
+                false,
+                AccountAccess::Active,
+                false,
+            ),
+        ];
+
+        for (label, err, ws_id, expected_handled, expected_access, expected_ws_sealed) in cases {
+            let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
+                user_id: "alice-fwd".into(),
+            };
+            state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+            let epoch = state.cloud.session_epoch_for(&scope);
+            let stale_epoch = epoch.map(|e| e + 99);
+            assert!(
+                !state.forward_remote_auth_error(&scope, stale_epoch, ws_id, &err, 10.0),
+                "{label}: stale epoch must be ignored"
+            );
+            assert_eq!(
+                state.forward_remote_auth_error(&scope, epoch, ws_id, &err, 10.0),
+                expected_handled,
+                "{label}"
+            );
+            assert_eq!(
+                state.cloud.effective_access(&scope),
+                expected_access,
+                "{label}"
+            );
+            assert_eq!(
+                state.cloud.is_workspace_sealed(&scope, "ws-1"),
+                expected_ws_sealed,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_native_signed_in_access_survives_auth_in_flight_return_auth() {
+        use affine_client::AccountAccess;
+
+        let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(state.cloud.official_cloud_url()).unwrap(),
+            user_id: "alice-inflight".into(),
+        };
+        state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+        state.revoke_access(&scope, None, 10.0);
+        assert_eq!(state.cloud.effective_access(&scope), AccountAccess::Sealed);
+
+        // Simulate another async auth operation holding `cloud.auth` across `.await`.
+        let checked_out = state.cloud.checkout_auth();
+        assert!(state.cloud.auth_in_flight);
+        state.restore_native_signed_in_access(&scope);
+        state.apply_signed_in_account(
+            scope.clone(),
+            "alice@example.com",
+            "Cloud",
+            None,
+            20.0,
+            true,
+        );
+        assert_eq!(state.cloud.effective_access(&scope), AccountAccess::Active);
+
+        // Returning the checked-out `auth` must replay `RestoreAccess` and keep `Active`.
+        state.cloud.return_auth(checked_out);
+        assert!(!state.cloud.auth_in_flight);
+        assert_eq!(state.cloud.effective_access(&scope), AccountAccess::Active);
+        assert_eq!(state.cloud.accounts[&scope].access, AccountAccess::Active);
+        assert_ne!(state.cloud.auth.access(&scope), AccountAccess::Sealed);
+
+        // VaultLocked -> non-resignin account(active) must keep bumped session_epoch and reject
+        // late AccountDeleted from the superseded epoch.
+        let bumped_epoch = state.cloud.session_epoch_for(&scope).expect("bumped epoch");
+        let stale_epoch = bumped_epoch.saturating_sub(1);
+        state.mark_vault_locked(&scope);
+        state.apply_signed_in_account(
+            scope.clone(),
+            "alice@example.com",
+            "Cloud",
+            None,
+            30.0,
+            false,
+        );
+        assert_eq!(state.cloud.session_epoch_for(&scope), Some(bumped_epoch));
+        assert!(!state.forward_remote_auth_error(
+            &scope,
+            Some(stale_epoch),
+            None,
+            &affine_client::remote::RemoteError::AccountDeleted,
+            40.0,
+        ));
+        assert_eq!(state.cloud.effective_access(&scope), AccountAccess::Active);
     }
 }

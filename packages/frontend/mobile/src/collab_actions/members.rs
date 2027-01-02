@@ -8,7 +8,7 @@ use affine_i18n::Key;
 use affine_store::CanonicalOrigin;
 use ui::Context;
 
-use super::{CollabError, CollabReply, CollabResult, members_port};
+use super::{CollabAuthTarget, CollabError, CollabReply, CollabResult, members_port};
 use crate::{
     MobileShellView,
     state::{
@@ -37,7 +37,9 @@ impl MobileShellView {
         };
         let (scope, ws) = (panel.scope.clone(), panel.workspace_id.clone());
         let skip = panel.members.len() as u32;
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let query = MemberQuery {
@@ -128,7 +130,9 @@ impl MobileShellView {
             return;
         }
         let (scope, ws) = (panel.scope.clone(), panel.workspace_id.clone());
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = members_port(host)?;
@@ -186,7 +190,9 @@ impl MobileShellView {
         let permission_generation = self.mention_permission_generation(&scope, &ws);
         let permission = std::rc::Rc::new(std::cell::RefCell::new(None));
         let fetched_permission = permission.clone();
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = members_port(host)?;
@@ -239,7 +245,9 @@ impl MobileShellView {
             panel.workspace_id.clone(),
             panel.link_ttl,
         );
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = members_port(host)?;
@@ -261,7 +269,9 @@ impl MobileShellView {
             return;
         };
         let (scope, ws) = (panel.scope.clone(), panel.workspace_id.clone());
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     members_port(host)?.revoke_invite_link(&scope, &ws).await?;
@@ -335,7 +345,9 @@ impl MobileShellView {
             return;
         };
         let (scope, ws) = (panel.scope.clone(), panel.workspace_id.clone());
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = members_port(host)?;
@@ -431,7 +443,9 @@ impl MobileShellView {
             Vec::new()
         };
         let (left_scope, left_ws) = (scope.clone(), ws.clone());
+        let auth_target = CollabAuthTarget::workspace(scope.clone(), ws.clone());
         self.spawn_collab_commit(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     if !copies.is_empty() {
@@ -494,7 +508,9 @@ impl MobileShellView {
         let Some(scope) = self.state.account_for_origin(&panel.origin) else {
             return;
         };
+        let auth_target = CollabAuthTarget::account(scope.clone());
         self.spawn_collab(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     Ok(CollabReply::Preview(
@@ -539,7 +555,9 @@ impl MobileShellView {
         let known = preview.as_ref().map(|(id, _)| id.clone());
         let owner = scope.clone();
         let origin = panel.origin.clone();
+        let auth_target = CollabAuthTarget::account(scope.clone());
         self.spawn_collab_commit(
+            auth_target,
             Box::new(move |host| {
                 Box::pin(async move {
                     let port = members_port(host)?;

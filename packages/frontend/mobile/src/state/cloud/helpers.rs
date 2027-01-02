@@ -141,6 +141,7 @@ pub enum PendingAuthMutation {
         scope: AccountScope,
         workspace_id: Option<String>,
     },
+    RestoreAccess(AccountScope),
 }
 
 impl CloudShellState {

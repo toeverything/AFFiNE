@@ -443,6 +443,14 @@ impl MobileAppState {
             self.close_sheet(now_ms);
             return;
         }
+        self.apply_workspace_switch(idx, false, now_ms);
+    }
+
+    /// Activate workspace `idx` and reset all transient per-workspace UI state.
+    /// When `reset_to_home` is true (forced evacuation after workspace removal or revocation),
+    /// also resets the target workspace's navigation history to `Home`.
+    pub(crate) fn apply_workspace_switch(&mut self, idx: usize, reset_to_home: bool, now_ms: f64) {
+        self.last_now_ms = now_ms;
         self.active_workspace_idx = idx;
         self.workspace_visit = self.workspace_visit.wrapping_add(1);
         self.home.switch_workspace(&self.workspace_store[idx].scope);
@@ -450,14 +458,30 @@ impl MobileAppState {
         self.cloud.clear_collaborators();
         self.selected_journal_date = self.today_date.clone();
         self.search_query.clear();
+        self.block_search.clear_answer();
         self.search_selection = 0..0;
+        self.search_reversed = false;
         self.search_preedit = None;
+        self.search_scroll = FieldScroll::default();
         self.page_overlay_active = false;
         self.pending_delete_target = None;
         self.explorer_scroll_y = 0.0;
         self.explorer_scroll_by_seq.clear();
         self.home_scroll_y = 0.0;
         self.search_scroll_y = 0.0;
+        self.page_scroll_y = 0.0;
+        if reset_to_home {
+            self.active_workspace_mut().history = NavHistory::new();
+            let ws_scope = self.active_workspace().scope.clone();
+            self.active_workspace_mut().history.push(
+                ws_scope,
+                NavTarget::Home,
+                Origin::Direct(DirectKind::Home),
+                None,
+            );
+            self.route = MobileRoute::Home;
+            self.tab_anim_start_ms = now_ms;
+        }
         self.sync_route_from_history();
         self.close_sheet(now_ms);
     }
@@ -514,6 +538,11 @@ impl MobileAppState {
 
     /// Update the active workspace's live sync status indicator.
     pub fn set_sync_status(&mut self, status: WorkspaceSyncStatus) {
+        if let Some(scope) = workspace_account_scope(self.active_workspace()) {
+            let ws_id = self.active_workspace().summary.id.clone();
+            let prev_pending = self.active_workspace().sync_status.pending_count();
+            self.update_preserved_pending_for_status(&scope, &ws_id, prev_pending, &status);
+        }
         self.active_workspace_mut().sync_status = status;
     }
 

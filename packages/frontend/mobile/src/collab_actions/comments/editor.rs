@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use affine_client::remote::{CommentDraftTarget, CommentPermissionsState, CommentTarget};
+use affine_client::remote::{
+    CommentDraftTarget, CommentPermissionsState, CommentTarget, RemoteError,
+};
 use affine_store::AccountScope;
 use playground::CommentSelection;
 use ui::Context;
@@ -33,16 +35,32 @@ impl MobileShellView {
         };
         self.state.discussion.comments.permissions_inflight = true;
         cx.spawn(async move |view, cx| {
-            let perm_state = match checkout.as_mut().and_then(|host| host.comments_port()) {
-                Some(port) => {
-                    let res = port.comment_permissions(&scope, &target).await;
-                    Some(CommentPermissionsState::from_result(res.as_ref().copied()))
-                }
-                None => None,
-            };
+            let (perm_state, perm_auth_err) =
+                match checkout.as_mut().and_then(|host| host.comments_port()) {
+                    Some(port) => {
+                        let res = port.comment_permissions(&scope, &target).await;
+                        let auth_err = res.as_ref().err().cloned().filter(|err| {
+                            matches!(
+                                err,
+                                RemoteError::SessionExpired | RemoteError::AccountDeleted
+                            )
+                        });
+                        (
+                            Some(CommentPermissionsState::from_result(res.as_ref().copied())),
+                            auth_err,
+                        )
+                    }
+                    None => (None, None),
+                };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 shell.state.discussion.comments.permissions_inflight = false;
+                if let Some(ref err) = perm_auth_err {
+                    let now_ms = shell.now_ms(cx);
+                    shell
+                        .state
+                        .forward_remote_auth_error(&scope, epoch, None, err, now_ms);
+                }
                 if let Some(perm_state) = perm_state
                     && epoch == shell.state.cloud.session_epoch_for(&scope)
                     && shell.state.comment_key(&target.doc_id)

@@ -155,6 +155,9 @@ pub struct CloudShellState {
     pub auth_in_flight: bool,
     pub pending_auth_mutations: Vec<PendingAuthMutation>,
     pub shadow_sealed: BTreeSet<(AccountScope, Option<String>)>,
+    pub(crate) native_signed_in_scopes: BTreeSet<AccountScope>,
+    pub(crate) reauth_required_scopes: BTreeSet<AccountScope>,
+    pub(crate) preserved_pending_updates: BTreeMap<(AccountScope, String), usize>,
     pub accounts: BTreeMap<AccountScope, MobileAccountInfo>,
     pub active_sessions: BTreeMap<AccountScope, Vec<SessionInfo>>,
     pub device_revoke_supported: bool,
@@ -227,6 +230,9 @@ impl CloudShellState {
             auth_in_flight: false,
             pending_auth_mutations: Vec::new(),
             shadow_sealed: BTreeSet::new(),
+            native_signed_in_scopes: BTreeSet::new(),
+            reauth_required_scopes: BTreeSet::new(),
+            preserved_pending_updates: BTreeMap::new(),
             accounts: BTreeMap::new(),
             active_sessions: BTreeMap::new(),
             device_revoke_supported: false,
@@ -305,6 +311,7 @@ impl CloudShellState {
 
     pub fn session_epoch_for(&self, scope: &AccountScope) -> Option<u64> {
         if !self.auth_in_flight
+            && !self.native_signed_in_scopes.contains(scope)
             && let Some(epoch) = self.auth.session_epoch(scope)
         {
             return Some(epoch);
@@ -313,11 +320,19 @@ impl CloudShellState {
     }
 
     pub(crate) fn record_account_session_epoch(&mut self, scope: &AccountScope) -> u64 {
-        if let Some(epoch) = self.auth.session_epoch(scope) {
+        if !self.native_signed_in_scopes.contains(scope)
+            && let Some(epoch) = self.auth.session_epoch(scope)
+        {
             self.account_session_epochs.insert(scope.clone(), epoch);
             return epoch;
         }
-        self.next_account_session_epoch = self.next_account_session_epoch.saturating_add(1);
+        let floor = self
+            .account_session_epochs
+            .get(scope)
+            .copied()
+            .unwrap_or(0)
+            .max(self.next_account_session_epoch);
+        self.next_account_session_epoch = floor.saturating_add(1);
         let epoch = self.next_account_session_epoch;
         self.account_session_epochs.insert(scope.clone(), epoch);
         epoch
@@ -342,6 +357,9 @@ impl CloudShellState {
                 } => {
                     let _ = auth.on_permission_revoked(&scope, workspace_id.as_deref());
                 }
+                PendingAuthMutation::RestoreAccess(scope) => {
+                    let _ = auth.restore_access(&scope, None);
+                }
             }
         }
         self.auth = auth;
@@ -356,7 +374,9 @@ impl CloudShellState {
         let scopes: Vec<AccountScope> = self.accounts.keys().cloned().collect();
         self.pending_revoke_all_cleanup.clear();
         for scope in scopes {
-            if let Some(epoch) = self.auth.session_epoch(&scope) {
+            if !self.native_signed_in_scopes.contains(&scope)
+                && let Some(epoch) = self.auth.session_epoch(&scope)
+            {
                 self.account_session_epochs.insert(scope.clone(), epoch);
             }
             if let Some(pending) = self.auth.pending_local_cleanup(&scope) {
@@ -524,7 +544,10 @@ impl CloudShellState {
             if coord == AccountAccess::Sealed {
                 return AccountAccess::Sealed;
             }
-            if coord != AccountAccess::SignedOut {
+            if coord != AccountAccess::SignedOut
+                && !(self.native_signed_in_scopes.contains(scope)
+                    && coord == AccountAccess::ReauthRequired)
+            {
                 return coord;
             }
         }

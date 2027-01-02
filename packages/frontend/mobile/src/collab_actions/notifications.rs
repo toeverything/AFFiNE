@@ -57,6 +57,7 @@ impl MobileShellView {
         let Some(request) = inbox.session.request() else {
             return;
         };
+        let auth_epoch = self.state.cloud.session_epoch_for(request.scope());
         let query = inbox.session.list_query(NOTIFICATION_PAGE_SIZE);
         if matches!(action, InboxAction::List) && query.is_none() {
             return;
@@ -112,7 +113,7 @@ impl MobileShellView {
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                shell.apply_inbox_receipt(&request, &action, result, cx);
+                shell.apply_inbox_receipt(&request, auth_epoch, &action, result, cx);
                 cx.notify();
             });
         })
@@ -127,11 +128,19 @@ impl MobileShellView {
     fn apply_inbox_receipt(
         &mut self,
         request: &ScopedRequest,
+        auth_epoch: Option<u64>,
         action: &InboxAction,
         result: Result<Receipt, CollabError>,
         cx: &mut Context<Self>,
     ) {
-        if !self.inbox_accepts(request) {
+        if let Err(CollabError::Remote(ref err)) = result {
+            let now_ms = self.now_ms(cx);
+            self.state
+                .forward_remote_auth_error(request.scope(), auth_epoch, None, err, now_ms);
+        }
+        if !self.inbox_accepts(request)
+            || self.state.cloud.session_epoch_for(request.scope()) != auth_epoch
+        {
             return;
         }
         let message = match &result {
@@ -208,6 +217,7 @@ impl MobileShellView {
         let Some(request) = inbox.session.request().filter(|_| inbox.available()) else {
             return;
         };
+        let auth_epoch = self.state.cloud.session_epoch_for(request.scope());
         if inbox.busy {
             self.schedule_inbox_refresh(cx);
             return;
@@ -248,7 +258,9 @@ impl MobileShellView {
             };
             drop(checkout);
             let _ = view.update(cx, |shell, cx| {
-                let changed = shell.merge_refreshed_page(&request, &query, result, user);
+                let now_ms = shell.now_ms(cx);
+                let changed =
+                    shell.merge_refreshed_page(&request, auth_epoch, &query, result, user, now_ms);
                 if changed || shell.state.active_sheet == MobileSheet::Notifications {
                     cx.notify();
                 }
@@ -266,12 +278,22 @@ impl MobileShellView {
     fn merge_refreshed_page(
         &mut self,
         request: &ScopedRequest,
+        auth_epoch: Option<u64>,
         query: &PageQuery,
         page: Result<Page<Notification>, CollabError>,
         user: bool,
+        now_ms: f64,
     ) -> bool {
-        if !self.inbox_accepts(request) {
-            return false;
+        let auth_changed = if let Err(CollabError::Remote(ref err)) = page {
+            self.state
+                .forward_remote_auth_error(request.scope(), auth_epoch, None, err, now_ms)
+        } else {
+            false
+        };
+        if !self.inbox_accepts(request)
+            || self.state.cloud.session_epoch_for(request.scope()) != auth_epoch
+        {
+            return auth_changed;
         }
         let page = match page {
             Ok(page) => page,
@@ -281,7 +303,7 @@ impl MobileShellView {
                     let message = self.collab_error_message(&error);
                     self.state.discussion.inbox.message = Some(message);
                 }
-                return user;
+                return user || auth_changed;
             }
         };
         let inbox = &mut self.state.discussion.inbox;
