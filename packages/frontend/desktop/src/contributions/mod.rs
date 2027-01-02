@@ -68,7 +68,9 @@ pub use playground::{
     },
 };
 pub use preferences_store::ShellPreferencesStore;
-pub use region_tools::{EdgelessRegionToolCallback, EdgelessRegionToolEvent};
+pub use region_tools::{
+    EdgelessRegionToolCallback, EdgelessRegionToolEvent, EdgelessRegionToolVisibility,
+};
 pub(crate) use registry::Contributions;
 pub use surface_cards::{SurfaceCardActionCallback, SurfaceCardActionEvent};
 pub use text_catalogs::{TextCatalog, register_text_catalog};

@@ -374,11 +374,10 @@ impl DesktopShellView {
                 self.pane_matches_target(&panel.target, cx)
                     && if let Some((region_epoch, reg_version)) = panel.region_binding {
                         self.contributions.region_tools_version == reg_version
-                            && self
-                                .contributions
-                                .region_tool
-                                .as_ref()
-                                .is_some_and(|(spec, _)| spec.id == panel.action_id)
+                            && self.contributions.region_tool.as_ref().is_some_and(|tool| {
+                                tool.spec.id == panel.action_id
+                                    && tool.shows(&panel.target.scope, cx)
+                            })
                             && panel.editor.upgrade().is_some_and(|ed| {
                                 ed.read(cx)
                                     .pinned_edgeless_region()

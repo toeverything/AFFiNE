@@ -570,11 +570,14 @@ fn edgeless_anchored_panel_stays_inside_split_pane_and_follows_camera_pan_zoom()
             || (panel_after.y - panel_before.y).abs() > 20.0,
         "anchored panel must move live when Edgeless camera pans/zooms: before={panel_before:?} after={panel_after:?}"
     );
+    let anchor_top = f32::from(live_anchor.origin.y);
+    let anchor_bottom = anchor_top + f32::from(live_anchor.size.height);
     assert!(
-        (panel_after.y - f32::from(live_anchor.origin.y)).abs() <= 2.0,
-        "anchored panel y={} must track live anchor top={}",
+        (panel_after.y - anchor_top).abs() <= 2.0
+            || (panel_after.y - (anchor_bottom + EDGELESS_OFFSET)).abs() <= 2.0,
+        "anchored panel y={} must track live anchor top={anchor_top} or bottom-start={}",
         panel_after.y,
-        f32::from(live_anchor.origin.y)
+        anchor_bottom + EDGELESS_OFFSET
     );
 
     // Opening both docked left sidebar and right inspector keeps the panel inside the target

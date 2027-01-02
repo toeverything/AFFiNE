@@ -10,7 +10,7 @@ use ui::{
 };
 
 use super::{
-    ActiveRegionSession, PendingRightRegionDrag, PlaygroundMode, PlaygroundView,
+    ActiveRegionSession, PendingRegionDrag, PendingRegionDragKind, PlaygroundMode, PlaygroundView,
     REGION_DRAG_THRESHOLD_PX, REGION_MIN_WORLD_EXTENT,
 };
 
@@ -65,7 +65,7 @@ impl PlaygroundView {
         cx.notify();
     }
 
-    fn is_right_region_drag_eligible(&self, tool_id: &'static str, cx: &Context<Self>) -> bool {
+    fn is_pending_drag_base_eligible(&self, cx: &Context<Self>) -> bool {
         self.mode == PlaygroundMode::Edgeless
             && !self.is_edgeless_write_readonly()
             && !self.edgeless_runtime.inside_peek
@@ -74,10 +74,56 @@ impl PlaygroundView {
             && self.edgeless.authoring.gesture.is_none()
             && self.edgeless.drag_pan_anchor.is_none()
             && !self.has_active_ime_composition(cx)
-            && self
-                .active_edgeless_region_tools()
-                .iter()
-                .any(|spec| spec.id == tool_id && spec.allow_right_button_drag)
+    }
+
+    fn is_pending_region_drag_eligible(
+        &self,
+        kind: PendingRegionDragKind,
+        tool_id: &'static str,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.is_pending_drag_base_eligible(cx)
+            && self.active_edgeless_region_tools().iter().any(|spec| {
+                spec.id == tool_id
+                    && match kind {
+                        PendingRegionDragKind::RightButton => spec.allow_right_button_drag,
+                        PendingRegionDragKind::PrimaryModifierLeft => {
+                            spec.allow_primary_modifier_drag
+                        }
+                    }
+            })
+    }
+
+    /// Arm a pending primary-modifier (`Cmd` on macOS, `Ctrl` elsewhere) + left-button region
+    /// drag when pressing on empty Edgeless canvas in Select mode.
+    pub(crate) fn try_begin_primary_modifier_region_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        start_world: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !event.modifiers.secondary(cx)
+            || event.modifiers.shift
+            || event.modifiers.alt
+            || !self.is_pending_drag_base_eligible(cx)
+        {
+            return false;
+        }
+        let Some(tool_id) = self
+            .active_edgeless_region_tools()
+            .iter()
+            .find(|spec| spec.allow_primary_modifier_drag)
+            .map(|spec| spec.id)
+        else {
+            return false;
+        };
+        self.edgeless_runtime.region_tools.pending_drag = Some(PendingRegionDrag {
+            kind: PendingRegionDragKind::PrimaryModifierLeft,
+            tool_id,
+            start_screen: event.position,
+            start_world,
+        });
+        true
     }
 
     /// Handle right mouse down on the Edgeless canvas: if a registered tool permits right-button
@@ -92,14 +138,7 @@ impl PlaygroundView {
         if self.edgeless.authoring.tool == EdgelessTool::Present {
             return;
         }
-        if self.mode == PlaygroundMode::Edgeless
-            && !self.is_edgeless_write_readonly()
-            && !self.edgeless_runtime.inside_peek
-            && self.edgeless.authoring.tool == EdgelessTool::Select
-            && self.edgeless.authoring.inline_edit.is_none()
-            && self.edgeless.authoring.gesture.is_none()
-            && self.edgeless.drag_pan_anchor.is_none()
-            && !self.has_active_ime_composition(cx)
+        if self.is_pending_drag_base_eligible(cx)
             && let Some(tool_id) = self
                 .active_edgeless_region_tools()
                 .iter()
@@ -111,7 +150,8 @@ impl PlaygroundView {
                 .edgeless
                 .camera
                 .screen_to_world(event.position, vp_origin);
-            self.edgeless_runtime.region_tools.pending_right_drag = Some(PendingRightRegionDrag {
+            self.edgeless_runtime.region_tools.pending_drag = Some(PendingRegionDrag {
+                kind: PendingRegionDragKind::RightButton,
                 tool_id,
                 start_screen: event.position,
                 start_world: (f32::from(world_pt.x), f32::from(world_pt.y)),
@@ -131,7 +171,36 @@ impl PlaygroundView {
         self.finish_region_pointer_up(MouseButton::Right, event, window, cx);
     }
 
-    /// Process pointer movement for pending right-drag promotion and active `RegionSelect` drags.
+    fn begin_promoted_pending_region_session(
+        &mut self,
+        tool_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        if self.edgeless_runtime.region_tools.active.is_some()
+            || self.edgeless.authoring.pinned_region.is_some()
+        {
+            self.cancel_edgeless_region_tool(true, Some(window), cx);
+        }
+        self.edgeless_runtime.region_tools.next_epoch = self
+            .edgeless_runtime
+            .region_tools
+            .next_epoch
+            .wrapping_add(1);
+        let region_epoch = self.edgeless_runtime.region_tools.next_epoch;
+        self.edgeless_runtime.region_tools.active = Some(ActiveRegionSession {
+            tool_id,
+            region_epoch,
+            delivered: false,
+        });
+        self.edgeless_camera_transition = None;
+        self.edgeless_pan_fling = None;
+        self.edgeless.authoring.pinned_region = None;
+        self.edgeless.authoring.selection.clear();
+        region_epoch
+    }
+
+    /// Process pointer movement for pending drag promotion and active `RegionSelect` drags.
     /// Returns `true` when the move event was consumed by region selection.
     pub(crate) fn update_region_pointer_move(
         &mut self,
@@ -139,37 +208,20 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(pending) = self.edgeless_runtime.region_tools.pending_right_drag {
-            if event.pressed_button != Some(MouseButton::Right)
-                || !self.is_right_region_drag_eligible(pending.tool_id, cx)
+        if let Some(pending) = self.edgeless_runtime.region_tools.pending_drag {
+            let expected_button = pending.kind.button();
+            if event.pressed_button != Some(expected_button)
+                || !self.is_pending_region_drag_eligible(pending.kind, pending.tool_id, cx)
             {
-                self.edgeless_runtime.region_tools.pending_right_drag = None;
+                self.edgeless_runtime.region_tools.pending_drag = None;
                 return false;
             }
             let dx = f32::from(event.position.x) - f32::from(pending.start_screen.x);
             let dy = f32::from(event.position.y) - f32::from(pending.start_screen.y);
             if dx.hypot(dy) > REGION_DRAG_THRESHOLD_PX {
-                self.edgeless_runtime.region_tools.pending_right_drag = None;
-                if self.edgeless_runtime.region_tools.active.is_some()
-                    || self.edgeless.authoring.pinned_region.is_some()
-                {
-                    self.cancel_edgeless_region_tool(true, Some(window), cx);
-                }
-                self.edgeless_runtime.region_tools.next_epoch = self
-                    .edgeless_runtime
-                    .region_tools
-                    .next_epoch
-                    .wrapping_add(1);
-                let region_epoch = self.edgeless_runtime.region_tools.next_epoch;
-                self.edgeless_runtime.region_tools.active = Some(ActiveRegionSession {
-                    tool_id: pending.tool_id,
-                    region_epoch,
-                    delivered: false,
-                });
-                self.edgeless_camera_transition = None;
-                self.edgeless_pan_fling = None;
-                self.edgeless.authoring.pinned_region = None;
-                self.edgeless.authoring.selection.clear();
+                self.edgeless_runtime.region_tools.pending_drag = None;
+                let region_epoch =
+                    self.begin_promoted_pending_region_session(pending.tool_id, window, cx);
                 let (vp_origin, _) = self.canvas_rect(window);
                 let world_pt = self
                     .edgeless
@@ -178,7 +230,7 @@ impl PlaygroundView {
                 self.edgeless.authoring.gesture = Some(EdgelessGesture::RegionSelect {
                     tool_id: pending.tool_id,
                     region_epoch,
-                    button: MouseButton::Right,
+                    button: expected_button,
                     start_screen: pending.start_screen,
                     start_world: pending.start_world,
                     current_world: (f32::from(world_pt.x), f32::from(world_pt.y)),
@@ -222,38 +274,24 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if button == MouseButton::Right
-            && let Some(pending) = self.edgeless_runtime.region_tools.pending_right_drag.take()
+        if self
+            .edgeless_runtime
+            .region_tools
+            .pending_drag
+            .is_some_and(|pending| pending.kind.button() == button)
+            && let Some(pending) = self.edgeless_runtime.region_tools.pending_drag.take()
         {
             let screen_dist = (f32::from(event.position.x) - f32::from(pending.start_screen.x))
                 .hypot(f32::from(event.position.y) - f32::from(pending.start_screen.y));
             if screen_dist > REGION_DRAG_THRESHOLD_PX
-                && self.is_right_region_drag_eligible(pending.tool_id, cx)
+                && self.is_pending_region_drag_eligible(pending.kind, pending.tool_id, cx)
             {
-                if self.edgeless_runtime.region_tools.active.is_some()
-                    || self.edgeless.authoring.pinned_region.is_some()
-                {
-                    self.cancel_edgeless_region_tool(true, Some(window), cx);
-                }
-                self.edgeless_runtime.region_tools.next_epoch = self
-                    .edgeless_runtime
-                    .region_tools
-                    .next_epoch
-                    .wrapping_add(1);
-                let region_epoch = self.edgeless_runtime.region_tools.next_epoch;
-                self.edgeless_runtime.region_tools.active = Some(ActiveRegionSession {
-                    tool_id: pending.tool_id,
-                    region_epoch,
-                    delivered: false,
-                });
-                self.edgeless_camera_transition = None;
-                self.edgeless_pan_fling = None;
-                self.edgeless.authoring.pinned_region = None;
-                self.edgeless.authoring.selection.clear();
+                let region_epoch =
+                    self.begin_promoted_pending_region_session(pending.tool_id, window, cx);
                 return self.complete_region_drag(
                     pending.tool_id,
                     region_epoch,
-                    MouseButton::Right,
+                    button,
                     pending.start_screen,
                     pending.start_world,
                     event,
@@ -262,14 +300,24 @@ impl PlaygroundView {
                 );
             }
             if screen_dist <= REGION_DRAG_THRESHOLD_PX {
-                let synthetic_down = MouseDownEvent {
-                    button: MouseButton::Right,
-                    position: event.position,
-                    modifiers: event.modifiers,
-                    click_count: 1,
-                    first_mouse: false,
-                };
-                self.edgeless_right_mouse_down(&synthetic_down, window, cx);
+                match pending.kind {
+                    PendingRegionDragKind::RightButton => {
+                        let synthetic_down = MouseDownEvent {
+                            button: MouseButton::Right,
+                            position: event.position,
+                            modifiers: event.modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        };
+                        self.edgeless_right_mouse_down(&synthetic_down, window, cx);
+                    }
+                    PendingRegionDragKind::PrimaryModifierLeft => {
+                        if !self.edgeless.authoring.selection.is_empty() {
+                            self.edgeless.authoring.selection.clear();
+                            cx.notify();
+                        }
+                    }
+                }
             }
             return true;
         }

@@ -403,11 +403,7 @@ impl PlaygroundView {
                     self.scroll_axis_latch.reset_touch();
                     if cancelled {
                         if self.is_region_drag_active()
-                            || self
-                                .edgeless_runtime
-                                .region_tools
-                                .pending_right_drag
-                                .is_some()
+                            || self.edgeless_runtime.region_tools.pending_drag.is_some()
                         {
                             self.cancel_edgeless_region_tool(true, Some(window), cx);
                         }

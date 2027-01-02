@@ -26,6 +26,7 @@ fn test_region_spec(allow_right_button_drag: bool) -> EdgelessRegionToolSpec {
         icon_svg: TEST_REGION_SVG,
         shortcut_hint: None,
         allow_right_button_drag,
+        allow_primary_modifier_drag: false,
     }
 }
 

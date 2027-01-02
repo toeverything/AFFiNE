@@ -39,6 +39,7 @@ use ui_tokens::ThemeMode;
 
 thread_local! {
     static SHOWS_CALLS: Cell<usize> = const { Cell::new(0) };
+    static REGION_VISIBLE: Cell<bool> = const { Cell::new(true) };
 }
 
 fn sample_host_action(id: &'static str) -> HostAction {
@@ -622,12 +623,14 @@ fn region_tool_slot_empty_and_split_steady_frame_zero_allocs() {
             .expect("empty region tool steady frame");
     });
 
-    // 2. Registered region tool slot across split Edgeless panes: 0 steady-frame allocations.
+    // 2. Registered region tool slot with visibility predicate across split Edgeless panes:
+    // 0 steady-frame allocations whether visible or hidden.
+    REGION_VISIBLE.with(|v| v.set(true));
     app.update(|cx| {
         handle
             .update(cx, |shell, _, cx| {
                 shell.configure(|slots| {
-                    slots.register_edgeless_region_tool(
+                    slots.register_edgeless_region_tool_with_visibility(
                         affine_desktop::EdgelessRegionToolSpec {
                             id: "contrib.alloc.region_select",
                             label: "Region Select",
@@ -636,7 +639,9 @@ fn region_tool_slot_empty_and_split_steady_frame_zero_allocs() {
                             icon_svg: ui_tokens::icons::EMBED.svg,
                             shortcut_hint: None,
                             allow_right_button_drag: true,
+                            allow_primary_modifier_drag: true,
                         },
+                        Some(Rc::new(|_, _| REGION_VISIBLE.with(Cell::get))),
                         Rc::new(|_, _, _| None),
                     );
                 });
@@ -647,23 +652,26 @@ fn region_tool_slot_empty_and_split_steady_frame_zero_allocs() {
     window.request_frame();
     platform.run_until_parked();
 
-    app.update(|cx| {
-        handle
-            .update(cx, |shell, _, cx| {
-                shell.sync_contributions_for_frame(cx);
-                for round in 0..5 {
-                    let ((), stats) = crate::alloc::measure(|| {
-                        shell.sync_contributions_for_frame(cx);
-                    });
-                    assert_eq!(
-                        (stats.allocs, stats.bytes),
-                        (0, 0),
-                        "bound region-tool split steady frame round {round} allocated {} / {} B",
-                        stats.allocs,
-                        stats.bytes
-                    );
-                }
-            })
-            .expect("bound region tool steady frame");
-    });
+    for visible in [true, false] {
+        REGION_VISIBLE.with(|v| v.set(visible));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.sync_contributions_for_frame(cx);
+                    for round in 0..5 {
+                        let ((), stats) = crate::alloc::measure(|| {
+                            shell.sync_contributions_for_frame(cx);
+                        });
+                        assert_eq!(
+                            (stats.allocs, stats.bytes),
+                            (0, 0),
+                            "bound region-tool (visible={visible}) split steady frame round {round} allocated {} / {} B",
+                            stats.allocs,
+                            stats.bytes
+                        );
+                    }
+                })
+                .expect("bound region tool steady frame");
+        });
+    }
 }

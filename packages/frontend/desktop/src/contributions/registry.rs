@@ -13,13 +13,15 @@ use ui_i18n::Locale;
 use ui_tokens::ThemeMode;
 
 use super::{
-    BoundPaneActions, CachedSettingsSection, CornerState, CornerWidget, DocScope,
-    EdgelessRegionToolCallback, EdgelessRegionToolSpec, EditorAction, LivePanes, SettingsFocusStop,
-    SettingsSection, SettingsSectionAnchor, SettingsToggle, ShellConfigure, ShellLocale,
-    ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab, SidebarTabPlacement,
-    StarterBarAction, SurfaceCardActionCallback, SurfaceCardRegistry, TAB_VIEWS_PER_TAB,
-    WindowContributions, confirm_modal, doc_directory::LiveDirectory,
-    editor_actions::AnchoredPanel, region_tools::BoundRegionToolTarget, render_corner_widget,
+    BoundPaneActions, CachedSettingsSection, CornerState, CornerWidget, DocScope, EditorAction,
+    LivePanes, SettingsFocusStop, SettingsSection, SettingsSectionAnchor, SettingsToggle,
+    ShellConfigure, ShellLocale, ShellServerFeatures, ShellTheme, SidebarNavItem, SidebarTab,
+    SidebarTabPlacement, StarterBarAction, SurfaceCardActionCallback, SurfaceCardRegistry,
+    TAB_VIEWS_PER_TAB, WindowContributions, confirm_modal,
+    doc_directory::LiveDirectory,
+    editor_actions::AnchoredPanel,
+    region_tools::{BoundRegionToolTarget, RegisteredRegionTool},
+    render_corner_widget,
     surface_cards::BoundSurfaceCardTarget,
 };
 use crate::{
@@ -72,7 +74,7 @@ pub(crate) struct Contributions {
     pub(crate) surface_cards_version: u64,
     pub(super) bound_surface_cards: BTreeMap<PaneId, BoundSurfaceCardTarget>,
     pub(super) bound_peek_surface_cards: Option<BoundSurfaceCardTarget>,
-    pub(crate) region_tool: Option<(EdgelessRegionToolSpec, EdgelessRegionToolCallback)>,
+    pub(crate) region_tool: Option<RegisteredRegionTool>,
     pub(crate) region_tools_version: u64,
     pub(super) bound_region_tools: BTreeMap<PaneId, BoundRegionToolTarget>,
     pub(crate) window_id: Option<ui::WindowId>,

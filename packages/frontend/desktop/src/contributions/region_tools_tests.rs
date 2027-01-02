@@ -35,6 +35,7 @@ fn spec(id: &'static str) -> EdgelessRegionToolSpec {
         icon_svg: TEST_SVG,
         shortcut_hint: None,
         allow_right_button_drag: true,
+        allow_primary_modifier_drag: false,
     }
 }
 
@@ -70,7 +71,7 @@ fn region_tool_registration_validation_single_slot_replace_and_unregister() {
                 });
                 assert!(shell.contributions.region_tools_version > v1);
                 assert_eq!(
-                    shell.contributions.region_tool.as_ref().map(|(s, _)| s.id),
+                    shell.contributions.region_tool.as_ref().map(|t| t.spec.id),
                     Some(TEST_TOOL_ID)
                 );
 
@@ -333,4 +334,223 @@ fn region_panel_before_dismiss_veto_keeps_pinned_region_and_same_id_replace_inva
         0,
         "handler 2 must receive zero events from handler 1's invalidated session"
     );
+}
+
+#[test]
+fn region_tool_visibility_toggles_per_pane_clears_active_and_fences_dispatch() {
+    let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
+    let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+
+    let allowed_doc: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let allowed_cb = Rc::clone(&allowed_doc);
+    let dispatched: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let dispatched_cb = Rc::clone(&dispatched);
+
+    let (doc_a, doc_b) = app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                let doc_a = shell
+                    .state
+                    .split
+                    .active()
+                    .active_route()
+                    .doc_id()
+                    .unwrap()
+                    .to_owned();
+                let doc_b = shell
+                    .state
+                    .store
+                    .visible_docs()
+                    .into_iter()
+                    .find(|d| d.id != doc_a)
+                    .map(|d| d.id.clone())
+                    .unwrap();
+                *allowed_doc.borrow_mut() = Some(doc_a.clone());
+
+                let scope = affine_client::Scope::new(
+                    affine_store::LOCAL_USER_ID,
+                    "https://app.affine.pro",
+                    &shell.state.store.active_workspace().id,
+                );
+                shell
+                    .state
+                    .split
+                    .active_mut()
+                    .set_mode(DocViewMode::Edgeless);
+                shell.state.split.open_in_split(
+                    scope,
+                    crate::DesktopRoute::Doc(doc_b.clone()),
+                    DocViewMode::Edgeless,
+                );
+
+                let allow = Rc::clone(&allowed_cb);
+                let hits = Rc::clone(&dispatched_cb);
+                let mut slots = WindowContributions { shell };
+                assert!(slots.register_edgeless_region_tool_with_visibility(
+                    spec(TEST_TOOL_ID),
+                    Some(Rc::new(move |doc_scope, _| {
+                        allow
+                            .borrow()
+                            .as_deref()
+                            .is_some_and(|id| id == doc_scope.doc_id)
+                    })),
+                    Rc::new(move |ev, _, cx| {
+                        let is_completed =
+                            matches!(ev.outcome, EdgelessRegionOutcome::Completed { .. });
+                        hits.borrow_mut().push(is_completed);
+                        is_completed.then(|| cx.new(|_| DummyRegionPanel).into())
+                    }),
+                ));
+                cx.notify();
+                (doc_a, doc_b)
+            })
+            .unwrap()
+    });
+    window.request_frame();
+    platform.run_until_parked();
+
+    // 1. Multi-pane independent visibility: pane 0 (`doc_a`) has the tool, pane 1 (`doc_b`) does not.
+    let (pane0_id, pane1_id, pane0_origin) = app.update(|cx| {
+        handle
+            .update(cx, |shell, w, cx| {
+                let p0 = shell.state.split.panes[0].id;
+                let p1 = shell.state.split.panes[1].id;
+                let ed0 = shell.editor_host().pane_entity(p0).unwrap();
+                let ed1 = shell.editor_host().pane_entity(p1).unwrap();
+                assert_eq!(ed0.read(cx).edgeless_region_tools().len(), 1);
+                assert!(ed1.read(cx).edgeless_region_tools().is_empty());
+                assert_ne!(doc_a, doc_b);
+                let origin = ed0.update(cx, |v, cx| {
+                    v.edgeless_select_tool(
+                        playground::edgeless::EdgelessTool::CustomRegion(TEST_TOOL_ID),
+                        w,
+                        cx,
+                    );
+                    v.canvas_rect(w).0
+                });
+                (p0, p1, origin)
+            })
+            .unwrap()
+    });
+
+    // Drag in pane 0 to create a pinned region and open the anchored panel.
+    let x0 = f32::from(pane0_origin.x) + 80.0;
+    let y0 = f32::from(pane0_origin.y) + 80.0;
+    window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+        button: MouseButton::Left,
+        position: point(px(x0), px(y0)),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    }));
+    window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(x0 + 140.0), px(y0 + 100.0)),
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::none(),
+    }));
+    window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+        button: MouseButton::Left,
+        position: point(px(x0 + 140.0), px(y0 + 100.0)),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    }));
+    platform.run_until_parked();
+    window.request_frame();
+    platform.run_until_parked();
+    assert_eq!(*dispatched.borrow(), vec![true]);
+
+    // 2. Flip visibility `true -> false`: closes panel, removes tool from pane 0, clears pinned region.
+    *allowed_doc.borrow_mut() = None;
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                // Also arm custom tool to ensure flipping false exits back to Select.
+                let ed0 = shell.editor_host().pane_entity(pane0_id).unwrap();
+                assert!(ed0.read(cx).pinned_edgeless_region().is_some());
+                assert!(shell.contributions.panel.is_some());
+                cx.notify();
+            })
+            .unwrap();
+    });
+    window.request_frame();
+    platform.run_until_parked();
+
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                let ed0 = shell.editor_host().pane_entity(pane0_id).unwrap();
+                let ed1 = shell.editor_host().pane_entity(pane1_id).unwrap();
+                assert!(shell.contributions.panel.is_none());
+                assert!(ed0.read(cx).edgeless_region_tools().is_empty());
+                assert!(ed0.read(cx).pinned_edgeless_region().is_none());
+                assert!(ed1.read(cx).edgeless_region_tools().is_empty());
+            })
+            .unwrap();
+    });
+
+    // 3. Flip visibility `false -> true`: tool reappears in pane 0.
+    *allowed_doc.borrow_mut() = Some(doc_a.clone());
+    app.update(|cx| {
+        handle.update(cx, |_, _, cx| cx.notify()).unwrap();
+    });
+    window.request_frame();
+    platform.run_until_parked();
+
+    // 4. Dispatch fence: complete drag while visible, flip `visible` to `false` BEFORE deferred
+    // dispatch runs -> host callback must NOT run and orphan pinned region must be cleared.
+    dispatched.borrow_mut().clear();
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, w, cx| {
+                let ed0 = shell.editor_host().pane_entity(pane0_id).unwrap();
+                assert_eq!(ed0.read(cx).edgeless_region_tools().len(), 1);
+                ed0.update(cx, |v, cx| {
+                    v.edgeless_select_tool(
+                        playground::edgeless::EdgelessTool::CustomRegion(TEST_TOOL_ID),
+                        w,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+    });
+    window.dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+        button: MouseButton::Left,
+        position: point(px(x0), px(y0)),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    }));
+    window.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(x0 + 140.0), px(y0 + 100.0)),
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::none(),
+    }));
+    // Flip predicate to false before MouseUp completes (before the next frame can unbind the
+    // editor): `run_pane_region_tool_dispatch` must reject the completion and clear the orphan pin.
+    *allowed_doc.borrow_mut() = None;
+    window.dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+        button: MouseButton::Left,
+        position: point(px(x0 + 140.0), px(y0 + 100.0)),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    }));
+    platform.run_until_parked();
+
+    assert!(
+        dispatched.borrow().is_empty(),
+        "dispatch fence must block callback when visibility flipped false before delivery"
+    );
+    app.update(|cx| {
+        handle
+            .update(cx, |shell, _, cx| {
+                let ed0 = shell.editor_host().pane_entity(pane0_id).unwrap();
+                assert!(
+                    ed0.read(cx).pinned_edgeless_region().is_none(),
+                    "dispatch fence must clear orphan pinned region when rejecting Completed"
+                );
+                assert!(shell.contributions.panel.is_none());
+            })
+            .unwrap();
+    });
 }

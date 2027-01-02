@@ -29,6 +29,9 @@ pub struct EdgelessRegionToolSpec {
     pub shortcut_hint: Option<&'static str>,
     /// Allow initiating a region drag via secondary (right) mouse button from Select mode.
     pub allow_right_button_drag: bool,
+    /// Allow initiating a region drag via primary modifier (`Cmd` on macOS, `Ctrl` elsewhere)
+    /// plus left mouse button drag on empty canvas from Select mode.
+    pub allow_primary_modifier_drag: bool,
 }
 
 impl PartialEq for EdgelessRegionToolSpec {
@@ -44,6 +47,7 @@ impl PartialEq for EdgelessRegionToolSpec {
             && self.icon_svg == other.icon_svg
             && self.shortcut_hint == other.shortcut_hint
             && self.allow_right_button_drag == other.allow_right_button_drag
+            && self.allow_primary_modifier_drag == other.allow_primary_modifier_drag
     }
 }
 
@@ -282,6 +286,7 @@ mod tests {
             icon_svg: "<svg viewBox=\"0 0 24 24\"></svg>",
             shortcut_hint: Some("R"),
             allow_right_button_drag: true,
+            allow_primary_modifier_drag: false,
         };
         assert!(valid.is_valid());
         assert_eq!(valid.label_for(Locale::En), "Select Region");

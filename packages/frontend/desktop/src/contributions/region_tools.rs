@@ -45,6 +45,25 @@ pub struct EdgelessRegionToolEvent {
 pub type EdgelessRegionToolCallback =
     Rc<dyn Fn(&EdgelessRegionToolEvent, Option<&mut Window>, &mut App) -> Option<AnyView>>;
 
+/// Optional per-document visibility predicate for a host-contributed Edgeless region tool.
+///
+/// Mirrors [`super::EditorAction::visible`]: `None` shows the tool for every document.
+pub type EdgelessRegionToolVisibility = Rc<dyn Fn(&DocScope, &App) -> bool>;
+
+pub(crate) struct RegisteredRegionTool {
+    pub(crate) spec: EdgelessRegionToolSpec,
+    pub(crate) visible: Option<EdgelessRegionToolVisibility>,
+    pub(crate) callback: EdgelessRegionToolCallback,
+}
+
+impl RegisteredRegionTool {
+    pub(crate) fn shows(&self, scope: &DocScope, cx: &App) -> bool {
+        self.visible
+            .as_ref()
+            .is_none_or(|visible| visible(scope, cx))
+    }
+}
+
 #[derive(Clone)]
 struct PaneRegionSnapshot {
     pane_id: PaneId,
@@ -65,10 +84,24 @@ pub(super) struct BoundRegionToolTarget {
     pub(super) scope: DocScope,
     pub(super) auth_epoch: Option<u64>,
     pub(super) window_id: Option<WindowId>,
+    pub(super) visible: bool,
+    pub(super) synced_epoch: u64,
 }
 
 impl WindowContributions<'_> {
     /// Register a domain-neutral Edgeless region-selection tool for this window.
+    ///
+    /// Equivalent to [`Self::register_edgeless_region_tool_with_visibility`] with `visible: None`.
+    pub fn register_edgeless_region_tool(
+        &mut self,
+        spec: EdgelessRegionToolSpec,
+        on_event: EdgelessRegionToolCallback,
+    ) -> bool {
+        self.register_edgeless_region_tool_with_visibility(spec, None, on_event)
+    }
+
+    /// Register a domain-neutral Edgeless region-selection tool with an optional per-document
+    /// visibility predicate.
     ///
     /// First version allows at most one tool per window:
     /// - Invalid specs (missing `"contrib."` prefix or empty suffix/label/icon_key/icon_svg) are
@@ -76,21 +109,26 @@ impl WindowContributions<'_> {
     /// - Re-registering the same `id` replaces the slot in place and bumps `region_tools_version`.
     /// - Registering a different `id` while the slot is occupied returns `false` without
     ///   overwriting the existing tool.
-    pub fn register_edgeless_region_tool(
+    pub fn register_edgeless_region_tool_with_visibility(
         &mut self,
         spec: EdgelessRegionToolSpec,
+        visible: Option<EdgelessRegionToolVisibility>,
         on_event: EdgelessRegionToolCallback,
     ) -> bool {
         if !spec.is_valid() {
             return false;
         }
         let contributions = &mut self.shell.contributions;
-        if let Some((existing, _)) = contributions.region_tool.as_ref()
-            && existing.id != spec.id
+        if let Some(existing) = contributions.region_tool.as_ref()
+            && existing.spec.id != spec.id
         {
             return false;
         }
-        contributions.region_tool = Some((spec, on_event));
+        contributions.region_tool = Some(RegisteredRegionTool {
+            spec,
+            visible,
+            callback: on_event,
+        });
         contributions.region_tools_version = contributions.region_tools_version.wrapping_add(1);
         true
     }
@@ -104,7 +142,7 @@ impl WindowContributions<'_> {
         if contributions
             .region_tool
             .as_ref()
-            .is_some_and(|(spec, _)| spec.id == id)
+            .is_some_and(|tool| tool.spec.id == id)
         {
             contributions.region_tool = None;
             contributions.region_tools_version = contributions.region_tools_version.wrapping_add(1);
@@ -189,17 +227,19 @@ fn run_pane_region_tool_dispatch(
         let view = entity.read(cx);
         if !window_matches || view.contributions.region_tools_version != snap.version {
             DispatchDecision::DropStale
-        } else if let Some((spec, callback)) = view.contributions.region_tool.as_ref()
-            && spec.id == dispatch.tool_id
+        } else if let Some(tool) = view.contributions.region_tool.as_ref()
+            && tool.spec.id == dispatch.tool_id
             && let Some(pane) = view.live_pane(snap.pane_id)
             && pane.editor_id == snap.editor_id
             && pane.scope == snap.scope
             && pane.scope.doc_id == dispatch.doc_id
+            && tool.shows(&pane.scope, cx)
             && let Some((visit, mode)) = pane_visit_and_mode(view, snap.pane_id)
             && visit == snap.visit
             && view.scope_epoch(&pane.scope) == snap.auth_epoch
             && let Some(editor_entity) = pane.editor.upgrade()
         {
+            let callback = &tool.callback;
             let editor_ref = editor_entity.read(cx);
             if editor_ref.active_doc_id() != Some(dispatch.doc_id.as_str())
                 || editor_ref.page_generation() != dispatch.page_generation
@@ -350,7 +390,7 @@ fn open_region_anchored_panel(
                 .contributions
                 .region_tool
                 .as_ref()
-                .is_none_or(|(spec, _)| spec.id != tool_id)
+                .is_none_or(|tool| tool.spec.id != tool_id || !tool.shows(&target.scope, cx))
             || shell.has_open_shell_overlay()
             || !shell.pane_matches_target(&target, cx)
         {
@@ -420,18 +460,19 @@ fn clear_editor_region_tools(editor: &WeakEntity<PlaygroundView>, cx: &mut App) 
 
 impl DesktopShellView {
     /// Sync the registered Edgeless region-selection tool to one pane's editor.
-    /// Zero allocations when no region tool is registered or when the binding snapshot is
-    /// unchanged.
+    /// Zero allocations when no region tool is registered or when the binding snapshot and
+    /// visibility predicate result are unchanged.
     pub(crate) fn sync_pane_region_tools(&mut self, pane_id: PaneId, cx: &mut Context<Self>) {
-        let Some((spec, _)) = self.contributions.region_tool.as_ref() else {
+        let Some(tool) = self.contributions.region_tool.as_ref() else {
             if let Some(old) = self.contributions.bound_region_tools.remove(&pane_id) {
                 clear_editor_region_tools(&old.editor, cx);
             }
             return;
         };
-        let spec = *spec;
+        let spec = tool.spec;
         let version = self.contributions.region_tools_version;
         let window_id = self.contributions.window_id;
+        let sync_epoch = self.contributions.sync_epoch;
         let Some((visit, _)) = pane_visit_and_mode(self, pane_id) else {
             if let Some(old) = self.contributions.bound_region_tools.remove(&pane_id) {
                 clear_editor_region_tools(&old.editor, cx);
@@ -440,7 +481,7 @@ impl DesktopShellView {
         };
 
         // Fast steady-frame check without cloning `DocScope` (zero allocations when unchanged).
-        let fast_unchanged = {
+        let (unchanged, is_visible) = {
             let live = self.contributions.live.borrow();
             let Some(pane) = live.panes.get(&pane_id) else {
                 drop(live);
@@ -450,7 +491,24 @@ impl DesktopShellView {
                 return;
             };
             let auth_epoch = self.scope_epoch(&pane.scope);
-            self.contributions
+            if let Some(bound) = self.contributions.bound_region_tools.get(&pane_id)
+                && bound.editor_id == pane.editor_id
+                && bound.version == version
+                && bound.visit == visit
+                && bound.scope == pane.scope
+                && bound.auth_epoch == auth_epoch
+                && bound.window_id == window_id
+                && bound.synced_epoch == sync_epoch
+            {
+                return;
+            }
+            let is_visible = self
+                .contributions
+                .region_tool
+                .as_ref()
+                .is_some_and(|t| t.shows(&pane.scope, cx));
+            let unchanged = self
+                .contributions
                 .bound_region_tools
                 .get(&pane_id)
                 .is_some_and(|bound| {
@@ -460,9 +518,14 @@ impl DesktopShellView {
                         && bound.scope == pane.scope
                         && bound.auth_epoch == auth_epoch
                         && bound.window_id == window_id
-                })
+                        && bound.visible == is_visible
+                });
+            (unchanged, is_visible)
         };
-        if fast_unchanged {
+        if unchanged {
+            if let Some(bound) = self.contributions.bound_region_tools.get_mut(&pane_id) {
+                bound.synced_epoch = sync_epoch;
+            }
             return;
         }
 
@@ -486,19 +549,25 @@ impl DesktopShellView {
         {
             clear_editor_region_tools(&old.editor, cx);
         }
-        let snapshot = PaneRegionSnapshot {
-            pane_id,
-            editor_id,
-            version,
-            visit,
-            scope: scope.clone(),
-            auth_epoch,
-            window_id,
-        };
-        let handler = make_pane_region_handler(cx.weak_entity(), snapshot);
-        editor.update(cx, |view, cx| {
-            view.set_edgeless_region_tools(vec![spec], Some(handler), cx);
-        });
+        if is_visible {
+            let snapshot = PaneRegionSnapshot {
+                pane_id,
+                editor_id,
+                version,
+                visit,
+                scope: scope.clone(),
+                auth_epoch,
+                window_id,
+            };
+            let handler = make_pane_region_handler(cx.weak_entity(), snapshot);
+            editor.update(cx, |view, cx| {
+                view.set_edgeless_region_tools(vec![spec], Some(handler), cx);
+            });
+        } else {
+            editor.update(cx, |view, cx| {
+                view.clear_edgeless_region_tools(cx);
+            });
+        }
         self.contributions.bound_region_tools.insert(
             pane_id,
             BoundRegionToolTarget {
@@ -509,6 +578,8 @@ impl DesktopShellView {
                 scope,
                 auth_epoch,
                 window_id,
+                visible: is_visible,
+                synced_epoch: sync_epoch,
             },
         );
     }

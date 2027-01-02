@@ -235,12 +235,7 @@ impl crate::PlaygroundView {
         _: &mut ui::Window,
         cx: &mut ui::Context<Self>,
     ) {
-        if self.is_region_drag_active()
-            || self
-                .edgeless_runtime
-                .region_tools
-                .pending_right_drag
-                .is_some()
+        if self.is_region_drag_active() || self.edgeless_runtime.region_tools.pending_drag.is_some()
         {
             return;
         }

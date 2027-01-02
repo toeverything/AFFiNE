@@ -205,17 +205,12 @@ impl PlaygroundView {
             return self.edgeless_readonly_canvas_key_down(e, window, cx);
         }
 
-        // During an active region-selection drag or pending right-drag, block all mutating,
+        // During an active region-selection drag or pending drag, block all mutating,
         // selection, and history shortcuts so preserved pre-drag canvas selection is never edited.
         // Only `Escape` and explicit tool-switch shortcuts are routed directly to
         // `cancel_edgeless_region_tool` / `edgeless_select_tool` (bypassing `edgeless_tool_key_down`
         // so printable `key_char` never overwrites a selected mindmap node).
-        if self.is_region_drag_active()
-            || self
-                .edgeless_runtime
-                .region_tools
-                .pending_right_drag
-                .is_some()
+        if self.is_region_drag_active() || self.edgeless_runtime.region_tools.pending_drag.is_some()
         {
             if key == "escape" {
                 self.cancel_edgeless_region_tool(true, Some(window), cx);

@@ -265,6 +265,29 @@ impl EdgelessChromeMotionState {
         if self.region_tools.as_slice() != tools {
             self.region_tools.clear();
             self.region_tools.extend_from_slice(tools);
+            let is_removed = |target: ChromeHoverTarget| {
+                matches!(
+                    target,
+                    ChromeHoverTarget::RegionTool(id)
+                        if !self.region_tools.iter().any(|spec| spec.id == id)
+                )
+            };
+            if self.tooltip_presence.is_some_and(|(t, _)| is_removed(t)) {
+                self.tooltip_presence = None;
+            }
+            if self.pressed.is_some_and(is_removed) {
+                self.pressed = None;
+            }
+            if self.hover.active_target().copied().is_some_and(is_removed)
+                || self
+                    .hover
+                    .entering_target()
+                    .copied()
+                    .is_some_and(is_removed)
+            {
+                self.hover.reset();
+            }
+            self.anchors.retain(|(t, _)| !is_removed(*t));
         }
     }
 

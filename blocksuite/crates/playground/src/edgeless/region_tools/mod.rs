@@ -1,6 +1,8 @@
 //! Host-contributed Edgeless region-selection tool runtime, state machine, right-button drag
 //! promotion, and single-terminal-outcome dispatch.
 
+#[cfg(test)]
+mod modifier_tests;
 mod pointer;
 
 use std::rc::Rc;
@@ -9,8 +11,10 @@ use blocksuite_editor::edgeless::{
     EdgelessGesture, EdgelessRegionDispatch, EdgelessRegionOutcome, EdgelessRegionToolSpec,
     EdgelessTool, PinnedEdgelessRegion,
 };
-use ui::{App, Context, Pixels, Point, Subscription, Window};
+use ui::{App, Context, MouseButton, Pixels, Point, Subscription, Window};
 
+#[cfg(test)]
+use super::edgeless_toolbar_tests::start_edgeless_toolbar_view;
 pub(super) use crate::{PlaygroundMode, PlaygroundView};
 
 /// Minimum screen-space pointer movement (in logical pixels) required to commit a region drag
@@ -34,8 +38,24 @@ pub(crate) struct ActiveRegionSession {
     pub(crate) delivered: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PendingRegionDragKind {
+    RightButton,
+    PrimaryModifierLeft,
+}
+
+impl PendingRegionDragKind {
+    pub(crate) fn button(self) -> MouseButton {
+        match self {
+            Self::RightButton => MouseButton::Right,
+            Self::PrimaryModifierLeft => MouseButton::Left,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PendingRightRegionDrag {
+pub(crate) struct PendingRegionDrag {
+    pub(crate) kind: PendingRegionDragKind,
     pub(crate) tool_id: &'static str,
     pub(crate) start_screen: Point<Pixels>,
     pub(crate) start_world: (f32, f32),
@@ -49,7 +69,7 @@ pub(crate) struct EdgelessRegionRuntime {
     pub(crate) binding_generation: u64,
     pub(crate) next_epoch: u64,
     pub(crate) active: Option<ActiveRegionSession>,
-    pub(crate) pending_right_drag: Option<PendingRightRegionDrag>,
+    pub(crate) pending_drag: Option<PendingRegionDrag>,
     pub(crate) window_activation_sub: Option<Subscription>,
 }
 
@@ -57,7 +77,7 @@ impl EdgelessRegionRuntime {
     /// Silently drop in-flight session state (used on document switch, rebind, or registration change).
     pub(crate) fn clear_silent(&mut self) {
         self.active = None;
-        self.pending_right_drag = None;
+        self.pending_drag = None;
     }
 }
 
@@ -78,11 +98,7 @@ impl PlaygroundView {
         let had_any_state = !self.edgeless_runtime.region_tools.tools.is_empty()
             || self.edgeless_runtime.region_tools.handler.is_some()
             || self.edgeless_runtime.region_tools.active.is_some()
-            || self
-                .edgeless_runtime
-                .region_tools
-                .pending_right_drag
-                .is_some()
+            || self.edgeless_runtime.region_tools.pending_drag.is_some()
             || self.edgeless.authoring.pinned_region.is_some();
         let will_have_any = !valid.is_empty() || handler.is_some();
         if !had_any_state && !will_have_any {
@@ -133,11 +149,7 @@ impl PlaygroundView {
             if let Some(view) = view_weak.upgrade() {
                 view.update(cx, |this, cx| {
                     if this.is_region_drag_active()
-                        || this
-                            .edgeless_runtime
-                            .region_tools
-                            .pending_right_drag
-                            .is_some()
+                        || this.edgeless_runtime.region_tools.pending_drag.is_some()
                         || this
                             .edgeless_runtime
                             .region_tools
@@ -273,7 +285,7 @@ impl PlaygroundView {
                 && self
                     .edgeless_runtime
                     .region_tools
-                    .pending_right_drag
+                    .pending_drag
                     .take()
                     .is_some()
             {
@@ -360,7 +372,7 @@ impl PlaygroundView {
             region_epoch,
             delivered: false,
         });
-        self.edgeless_runtime.region_tools.pending_right_drag = None;
+        self.edgeless_runtime.region_tools.pending_drag = None;
         self.edgeless.authoring.pinned_region = None;
         self.edgeless.authoring.gesture = None;
         self.edgeless_camera_transition = None;
@@ -380,10 +392,10 @@ impl PlaygroundView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let had_pending_right = self
+        let had_pending_drag = self
             .edgeless_runtime
             .region_tools
-            .pending_right_drag
+            .pending_drag
             .take()
             .is_some();
         let had_gesture = matches!(
@@ -405,7 +417,7 @@ impl PlaygroundView {
         }
         let session = self.edgeless_runtime.region_tools.active.take();
         let changed =
-            had_pending_right || had_gesture || had_pinned || had_custom_tool || session.is_some();
+            had_pending_drag || had_gesture || had_pinned || had_custom_tool || session.is_some();
         if !changed {
             return false;
         }

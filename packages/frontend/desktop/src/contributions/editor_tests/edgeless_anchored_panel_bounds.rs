@@ -257,3 +257,130 @@ fn edgeless_anchored_panel_short_viewport_scrolls_and_unplaceable_auto_closes() 
         "element toolbar must reappear after unplaceable auto-close"
     );
 }
+
+#[test]
+fn edgeless_anchored_panel_wide_selection_vertical_fallback_and_oversized_scroll() {
+    let panel_size = Rc::new(Cell::new((320.0, 200.0)));
+    let (ui, _, last_panel, last_row_clicks) =
+        open_edgeless_shell(ThemeMode::Light, 1280, 800, panel_size.clone());
+    // Wide shape spanning 820px leaves < 320px on both left and right sides in a 1280px window.
+    seed_shape(&ui, "shape-wide-top", "[120,120,820,110]");
+    seed_shape(&ui, "shape-wide-bottom", "[120,420,820,120]");
+    seed_shape(&ui, "shape-oversized", "[120,140,820,340]");
+
+    // 1. Wide selection near top -> falls back to `bottom-start` below selection without overlap.
+    ui.view(|view, _, cx| {
+        view.reveal_linked_edgeless_selection(Vec::new(), vec!["shape-wide-top".into()], cx);
+    });
+    ui.frame();
+    ui.view(|view, _, cx| {
+        view.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+    });
+    ui.frame();
+    ui.click("chrome.edgeless_element_toolbar.contrib.canvas_panel");
+    let (panel_below, anchor_top_b) = ui.shell(|shell, window, cx| {
+        let pane = shell.state.split.active().id;
+        let ed = shell.editor_host().pane_entity(pane).unwrap();
+        let (_, anchor, _) = ed
+            .read(cx)
+            .edgeless_selection_panel_bounds(window)
+            .expect("wide top anchor");
+        (
+            window.frame_snapshot().elements["desktop.anchored_panel"].bounds,
+            anchor,
+        )
+    });
+    let anchor_top_bottom = f32::from(anchor_top_b.origin.y) + f32::from(anchor_top_b.size.height);
+    assert!(
+        panel_below.y >= anchor_top_bottom + 15.0,
+        "wide top selection must place panel below selection (bottom={anchor_top_bottom}), got {panel_below:?}"
+    );
+    let handle = last_panel.borrow().clone().unwrap();
+    ui.app(|cx| handle.close(cx));
+    ui.frame();
+
+    // 2. Wide selection near bottom -> falls back to `top-start` above selection without overlap.
+    ui.view(|view, _, cx| {
+        view.reveal_linked_edgeless_selection(Vec::new(), vec!["shape-wide-bottom".into()], cx);
+    });
+    ui.frame();
+    ui.view(|view, _, cx| {
+        view.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+    });
+    ui.frame();
+    ui.click("chrome.edgeless_element_toolbar.contrib.canvas_panel");
+    let (panel_above, anchor_bot_b) = ui.shell(|shell, window, cx| {
+        let pane = shell.state.split.active().id;
+        let ed = shell.editor_host().pane_entity(pane).unwrap();
+        let (_, anchor, _) = ed
+            .read(cx)
+            .edgeless_selection_panel_bounds(window)
+            .expect("wide bottom anchor");
+        (
+            window.frame_snapshot().elements["desktop.anchored_panel"].bounds,
+            anchor,
+        )
+    });
+    let anchor_bot_top = f32::from(anchor_bot_b.origin.y);
+    assert!(
+        panel_above.y + panel_above.height <= anchor_bot_top - 15.0,
+        "wide bottom selection must place panel above selection (top={anchor_bot_top}), got {panel_above:?}"
+    );
+    let handle = last_panel.borrow().clone().unwrap();
+    ui.app(|cx| handle.close(cx));
+    ui.frame();
+
+    // 3. Oversized selection (neither horizontal nor vertical side fits full 360px panel):
+    // clamps height into available vertical side, clears bottom toolbar, and scrolls to last row.
+    panel_size.set((320.0, 360.0));
+    ui.view(|view, _, cx| {
+        view.reveal_linked_edgeless_selection(Vec::new(), vec!["shape-oversized".into()], cx);
+    });
+    ui.frame();
+    ui.view(|view, _, cx| {
+        view.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+    });
+    ui.frame();
+    ui.click("chrome.edgeless_element_toolbar.contrib.canvas_panel");
+    let (panel_over, bar_top) = ui.shell(|_, window, _| {
+        let els = &window.frame_snapshot().elements;
+        (
+            els["desktop.anchored_panel"].bounds,
+            els.get("chrome.edgeless_toolbar").map(|e| e.bounds.y),
+        )
+    });
+    assert!(
+        panel_over.height >= 24.0 && panel_over.height < 360.0,
+        "oversized selection must clamp panel height below natural 360px, got {panel_over:?}"
+    );
+    if let Some(tb_y) = bar_top {
+        assert!(
+            panel_over.y + panel_over.height <= tb_y + 0.5,
+            "oversized clamped panel must not overlap bottom toolbar (y={tb_y}), got {panel_over:?}"
+        );
+    }
+    ui.window.dispatch_input(PlatformInput::Scroll(ScrollEvent {
+        position: point(
+            px(panel_over.x + panel_over.width * 0.5),
+            px(panel_over.y + panel_over.height * 0.5),
+        ),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
+        modifiers: ui::Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ui::ScrollSource::Pointer,
+    }));
+    ui.frame();
+    let last_row = ui.shell(|_, window, _| {
+        window.frame_snapshot().elements["test.canvas_panel.last_row"].bounds
+    });
+    let click_y = (last_row.y + last_row.height * 0.5)
+        .clamp(panel_over.y + 4.0, panel_over.y + panel_over.height - 4.0);
+    ui.window
+        .simulate_click(point(px(last_row.x + last_row.width * 0.5), px(click_y)));
+    ui.frame();
+    assert_eq!(
+        last_row_clicks.get(),
+        1,
+        "oversized clamped panel must remain scrollable so its last row is clickable"
+    );
+}

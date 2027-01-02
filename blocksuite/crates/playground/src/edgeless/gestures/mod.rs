@@ -47,7 +47,7 @@ impl PlaygroundView {
         if self
             .edgeless_runtime
             .region_tools
-            .pending_right_drag
+            .pending_drag
             .take()
             .is_some()
         {
@@ -81,7 +81,7 @@ impl PlaygroundView {
         if self
             .edgeless_runtime
             .region_tools
-            .pending_right_drag
+            .pending_drag
             .take()
             .is_some()
         {
@@ -431,6 +431,8 @@ impl PlaygroundView {
                         });
                     }
                     cx.notify();
+                } else if self.try_begin_primary_modifier_region_drag(event, (wx, wy), cx) {
+                    return;
                 } else if event.click_count == 2
                     && self
                         .edgeless
