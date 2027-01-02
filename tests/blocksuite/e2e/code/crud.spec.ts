@@ -566,6 +566,23 @@ test('code block toolbar widget can appear and disappear during mousemove', asyn
   await expect(locator).toBeHidden();
 });
 
+test('code block toolbar appears after the next block is moved up', async ({
+  page,
+}) => {
+  await enterPlaygroundRoom(page);
+  const { noteId } = await initEmptyCodeBlockState(page);
+  await page.evaluate(noteId => {
+    window.doc.addBlock('affine:paragraph', {}, noteId);
+  }, noteId);
+  await focusRichText(page, 1);
+  await type(page, '/');
+  await page.getByTestId('Move Up').click();
+
+  const { codeBlock, codeToolbar } = getCodeBlock(page);
+  await codeBlock.hover();
+  await expect(codeToolbar).toBeVisible();
+});
+
 test('should tab works in code block', async ({ page }) => {
   await enterPlaygroundRoom(page);
   await initEmptyCodeBlockState(page);
