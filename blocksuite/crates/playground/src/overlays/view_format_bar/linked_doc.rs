@@ -115,7 +115,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if self.is_page_write_readonly() {
+        if self.is_editor_write_blocked() {
             return Ok(());
         }
         let ids = self.format_selection_block_ids();
@@ -123,6 +123,13 @@ impl PlaygroundView {
             return Ok(());
         };
         let tops = top_blocks(&snapshot, &ids);
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(&snapshot);
+        if tops.iter().any(|(_, block, _)| {
+            lock_index.is_block_locked(&block.id)
+                || crate::editor_session::any_locked_in_subtree(block, &lock_index)
+        }) {
+            return Ok(());
+        }
         let Some((_, first, _)) = tops.first() else {
             return Ok(());
         };
@@ -184,6 +191,13 @@ impl PlaygroundView {
             return Ok(());
         };
         let tops = top_blocks(&snapshot, ids);
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(&snapshot);
+        if tops.iter().any(|(_, block, _)| {
+            lock_index.is_block_locked(&block.id)
+                || crate::editor_session::any_locked_in_subtree(block, &lock_index)
+        }) {
+            return Ok(());
+        }
         let Some((first_parent, _, first_slot)) = tops.first().cloned() else {
             return Ok(());
         };

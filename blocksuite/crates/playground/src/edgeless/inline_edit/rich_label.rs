@@ -25,6 +25,14 @@ pub(in crate::edgeless) fn label_format_shortcut(key: &str, shift: bool) -> Opti
     }
 }
 
+impl PlaygroundView {
+    pub(crate) fn is_edgeless_label_writable(&self, target: &LabelTarget) -> bool {
+        self.snapshot
+            .as_deref()
+            .is_some_and(|snapshot| label_target_is_writable(snapshot, target))
+    }
+}
+
 fn label_target_is_writable(snapshot: &PageSnapshot, target: &LabelTarget) -> bool {
     let id = target.item_id();
     let unlocked = match target {

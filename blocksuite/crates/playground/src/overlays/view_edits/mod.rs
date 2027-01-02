@@ -53,6 +53,81 @@ impl PlaygroundView {
     pub(crate) fn selection_snapshot(&self) -> Option<SelectionSnapshot> {
         self.editor.selection.as_ref()?.snapshot(self.page()?).ok()
     }
+    fn is_doc_edit_write_blocked(&self, edit: &DocEdit) -> bool {
+        if self.active_mode_readonly() {
+            return true;
+        }
+        match edit {
+            DocEdit::SetCardAlias { block_id, .. }
+            | DocEdit::Bookmark { block_id, .. }
+            | DocEdit::SetCalloutIcon { block_id, .. }
+            | DocEdit::InsertParagraphBelow { block_id }
+            | DocEdit::SetProp { block_id, .. } => self.is_block_locked_in_subtree(block_id),
+            DocEdit::Slash {
+                block_id, command, ..
+            } => *command != SlashCommand::Copy && self.is_block_locked_in_subtree(block_id),
+            DocEdit::Equation { target, .. } => self.is_block_locked_in_subtree(target.block_id()),
+            DocEdit::SetReferenceAlias { anchor, .. } => self
+                .find_inline(anchor)
+                .is_some_and(|found| self.is_block_locked_in_subtree(&found.block_id)),
+            DocEdit::ReorderMany {
+                parent_id,
+                child_ids,
+                ..
+            } => {
+                let Some(snap) = self.snapshot.as_deref() else {
+                    return false;
+                };
+                let index = crate::editor_session::SnapshotLockIndex::new(snap);
+                index.is_block_locked(parent_id)
+                    || child_ids.iter().any(|id| {
+                        index.is_block_locked(id)
+                            || snap.block(id).is_some_and(|node| {
+                                crate::editor_session::any_locked_in_subtree(node, &index)
+                            })
+                    })
+            }
+            DocEdit::CreateLinkedDoc { source, .. } => {
+                let Some(snap) = self.snapshot.as_deref() else {
+                    return false;
+                };
+                let index = crate::editor_session::SnapshotLockIndex::new(snap);
+                match source {
+                    LinkedDocSource::Blocks(ids) | LinkedDocSource::Elements(ids) => {
+                        ids.iter().any(|id| {
+                            index.is_block_locked(id)
+                                || snap.block(id).is_some_and(|node| {
+                                    crate::editor_session::any_locked_in_subtree(node, &index)
+                                })
+                        })
+                    }
+                    LinkedDocSource::Note(id) => {
+                        index.is_block_locked(id)
+                            || snap.block(id).is_some_and(|node| {
+                                crate::editor_session::any_locked_in_subtree(node, &index)
+                            })
+                    }
+                }
+            }
+            DocEdit::FormatMore(action) => {
+                !matches!(
+                    action,
+                    FormatMoreAction::Copy
+                        | FormatMoreAction::CopyMarkdown
+                        | FormatMoreAction::CopyLink
+                ) && self.is_active_selection_in_locked_subtree()
+            }
+            DocEdit::Mark(_)
+            | DocEdit::TurnInto(_)
+            | DocEdit::ColorMark { .. }
+            | DocEdit::Align(_)
+            | DocEdit::Link { .. }
+            | DocEdit::InlineEquationFromSelection
+            | DocEdit::CreateLinkedDocFromSelection
+            | DocEdit::CreateTableFromSelection => self.is_active_selection_in_locked_subtree(),
+        }
+    }
+
     /// Carry out one overlay edit as a single undo step and publish it.
     pub(super) fn run_overlay_edit(
         &mut self,
@@ -76,9 +151,7 @@ impl PlaygroundView {
             cx.notify();
             return Ok(());
         }
-        if (self.mode == crate::PlaygroundMode::Page && self.page_readonly)
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
-        {
+        if self.is_doc_edit_write_blocked(&edit) {
             return Ok(());
         }
         if self.table_cell_overlay_edit(&edit, window, cx) {
@@ -324,6 +397,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.is_editor_write_blocked() {
+            return Ok(());
+        }
         let Some(selection) = self.editor.selection.clone() else {
             return Ok(());
         };

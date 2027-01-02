@@ -200,6 +200,12 @@ impl PlaygroundView {
         else {
             return;
         };
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(&snapshot);
+        if lock_index.is_block_locked(&note_id)
+            || crate::editor_session::any_locked_in_subtree(note, &lock_index)
+        {
+            return;
+        }
         let frame = ["prop:xywh", "prop:index"].map(|key| {
             note.props
                 .get(key)
@@ -312,12 +318,20 @@ impl PlaygroundView {
         };
         let ids =
             self.expand_selection_with_containers(&ids.iter().cloned().collect::<BTreeSet<_>>());
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(&snapshot);
         if self
             .edgeless
             .authoring
             .painted_items
             .iter()
             .any(|item| item.locked && ids.contains(&item.id))
+            || ids.iter().any(|id| {
+                lock_index.node_or_group_is_locked(id)
+                    || lock_index.is_block_locked(id)
+                    || snapshot.block(id).is_some_and(|node| {
+                        crate::editor_session::any_locked_in_subtree(node, &lock_index)
+                    })
+            })
         {
             return;
         }

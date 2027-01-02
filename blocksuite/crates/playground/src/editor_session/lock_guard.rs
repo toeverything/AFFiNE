@@ -172,7 +172,7 @@ pub(crate) fn any_locked_in_subtree(node: &BlockNode, index: &SnapshotLockIndex<
         .any(|c| any_locked_in_subtree(c, index))
 }
 
-fn cross_block_selection_touches_locked(
+pub(crate) fn cross_block_selection_touches_locked(
     snap: &PageSnapshot,
     index: &SnapshotLockIndex<'_>,
     a: &str,

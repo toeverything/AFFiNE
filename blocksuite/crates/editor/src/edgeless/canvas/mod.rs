@@ -266,6 +266,9 @@ impl EdgelessCanvasState {
     }
 
     pub fn set_camera(&mut self, pan_x: f32, pan_y: f32, zoom: f32) {
+        if !pan_x.is_finite() || !pan_y.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         self.camera = EdgelessCamera::new(pan_x, pan_y, zoom);
         self.camera_initialized = true;
     }
@@ -276,6 +279,8 @@ impl EdgelessCanvasState {
         viewport_size: Size<Pixels>,
     ) {
         if !self.camera_initialized
+            && f32::from(viewport_size.width).is_finite()
+            && f32::from(viewport_size.height).is_finite()
             && f32::from(viewport_size.width) > 0.0
             && f32::from(viewport_size.height) > 0.0
         {
@@ -332,15 +337,28 @@ impl EdgelessCanvasState {
         viewport_origin: Point<Pixels>,
         viewport_size: Size<Pixels>,
     ) {
-        let center = point(
-            px(f32::from(viewport_origin.x) + f32::from(viewport_size.width) * 0.5),
-            px(f32::from(viewport_origin.y) + f32::from(viewport_size.height) * 0.5),
-        );
+        let vx = f32::from(viewport_origin.x);
+        let vy = f32::from(viewport_origin.y);
+        let vw = f32::from(viewport_size.width);
+        let vh = f32::from(viewport_size.height);
+        if !zoom.is_finite()
+            || zoom <= 0.0
+            || !vx.is_finite()
+            || !vy.is_finite()
+            || !vw.is_finite()
+            || !vh.is_finite()
+        {
+            return;
+        }
+        let center = point(px(vx + vw * 0.5), px(vy + vh * 0.5));
         self.camera.zoom_at(zoom, center, viewport_origin);
         self.camera_initialized = true;
     }
 
     pub fn set_pan(&mut self, pan_x: f32, pan_y: f32) {
+        if !pan_x.is_finite() || !pan_y.is_finite() {
+            return;
+        }
         self.camera.pan_x = pan_x;
         self.camera.pan_y = pan_y;
         self.camera_initialized = true;

@@ -66,7 +66,12 @@ fn push_edge<'a>(
     edges: &mut Vec<DocRefEdge>,
     seen: &mut Seen<'a>,
 ) {
-    let target = target_doc_id.trim();
+    let target = target_doc_id
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
     if target.is_empty() || target == source_doc_id {
         return;
     }
@@ -538,6 +543,74 @@ mod tests {
             target_doc_id: "target-code".into(),
             kind: OutboundRefKind::InlineMention,
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn extract_outbound_doc_refs_strips_query_and_fragment_and_filters_self_refs()
+    -> crate::DocResult {
+        use crate::{schema::BlockSpec, session::PageDocSession};
+
+        let mut page = PageDocSession::new("doc-self", 1)?;
+        page.add_block(
+            "page",
+            BlockSpec::Page {
+                title: "Self".into(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )?;
+        page.add_block(
+            "link-self-q",
+            BlockSpec::EmbedLinkedDoc {
+                page_id: "doc-self?mode=edgeless".into(),
+                style: "horizontalThin".into(),
+                caption: String::new(),
+            },
+            Some("note"),
+            None,
+            3,
+        )?;
+        page.add_block(
+            "link-self-frag",
+            BlockSpec::EmbedLinkedDoc {
+                page_id: "doc-self#block-1".into(),
+                style: "horizontalThin".into(),
+                caption: String::new(),
+            },
+            Some("note"),
+            None,
+            4,
+        )?;
+        page.add_block(
+            "link-other-q",
+            BlockSpec::EmbedLinkedDoc {
+                page_id: "doc-other?mode=page#block-2".into(),
+                style: "horizontalThin".into(),
+                caption: String::new(),
+            },
+            Some("note"),
+            None,
+            5,
+        )?;
+        let snap = page.read_page_snapshot()?;
+        assert_eq!(
+            extract_outbound_doc_refs(&snap),
+            vec![DocRefEdge {
+                source_doc_id: "doc-self".into(),
+                source_block_id: "link-other-q".into(),
+                target_doc_id: "doc-other".into(),
+                kind: OutboundRefKind::EmbedLinkedDoc,
+            }]
+        );
         Ok(())
     }
 }

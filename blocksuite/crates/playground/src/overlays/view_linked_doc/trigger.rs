@@ -12,7 +12,7 @@ impl PlaygroundView {
         at_offset: u64,
         cx: &mut Context<Self>,
     ) {
-        if self.active_mode_readonly() {
+        if self.is_block_write_blocked(&block_id) {
             return;
         }
         let Some(position) = self.page().and_then(|page| {

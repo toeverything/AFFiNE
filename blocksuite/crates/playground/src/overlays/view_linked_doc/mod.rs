@@ -130,7 +130,7 @@ impl PlaygroundView {
         match event {
             OverlayEvent::OpenLinkedDocMenu { block_id, query } => {
                 let now_ms = self.now_ms(cx);
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     self.editor.linked_doc_trigger = None;
                     let closed = self.overlays.close_linked_doc(now_ms)
                         | self.overlays.close_linked_doc_date_picker(now_ms);
@@ -164,7 +164,12 @@ impl PlaygroundView {
                 true
             }
             OverlayEvent::SetLinkedDocQuery(query) => {
-                if self.active_mode_readonly() {
+                if self.active_mode_readonly()
+                    || self
+                        .overlays
+                        .linked_doc_menu()
+                        .is_some_and(|menu| self.is_block_write_blocked(&menu.block_id))
+                {
                     let now_ms = self.now_ms(cx);
                     self.editor.linked_doc_trigger = None;
                     if self.overlays.close_linked_doc(now_ms)
@@ -272,6 +277,16 @@ impl PlaygroundView {
                 let Some(menu) = self.overlays.linked_doc_menu().cloned() else {
                     return true;
                 };
+                if self.is_block_write_blocked(&menu.block_id) {
+                    let now_ms = self.now_ms(cx);
+                    self.editor.linked_doc_trigger = None;
+                    if self.overlays.close_linked_doc(now_ms)
+                        | self.overlays.close_linked_doc_date_picker(now_ms)
+                    {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 let Some(row_kind) = Self::linked_doc_row_for_event(&menu, event) else {
                     return true;
                 };
@@ -407,8 +422,8 @@ impl PlaygroundView {
                         .as_deref()
                         .is_none_or(|intent| !self.doc_directory().is_create_intent_linked(intent));
                     if should_insert_chip
-                        && self
-                            .insert_linked_doc_chips(
+                        && matches!(
+                            self.insert_linked_doc_chips(
                                 &menu.block_id,
                                 menu.table_cell.as_ref(),
                                 offset,
@@ -416,8 +431,9 @@ impl PlaygroundView {
                                 &[doc_id.as_str()],
                                 window,
                                 cx,
-                            )
-                            .is_ok()
+                            ),
+                            Ok(true)
+                        )
                         && let Some(intent) = effective_intent_id.as_deref()
                     {
                         self.doc_directory_mut().mark_create_intent_linked(intent);
@@ -452,6 +468,13 @@ impl PlaygroundView {
                 let Some(picker) = self.overlays.linked_doc_date_picker().cloned() else {
                     return true;
                 };
+                if self.is_block_write_blocked(&picker.block_id) {
+                    self.editor.linked_doc_trigger = None;
+                    if self.overlays.close_linked_doc_date_picker(now_ms) {
+                        cx.notify();
+                    }
+                    return true;
+                }
                 let trigger = self.editor.linked_doc_trigger.take();
                 self.overlays.set_linked_doc_date_picker(None);
                 let Some((offset, delete_len)) = self.resolve_linked_doc_replace_span(
@@ -513,7 +536,7 @@ impl PlaygroundView {
                 mode,
                 intent_id,
             } => {
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     let now_ms = self.now_ms(cx);
                     self.editor.linked_doc_trigger = None;
                     self.overlays.close_linked_doc(now_ms);

@@ -242,10 +242,52 @@ impl PlaygroundView {
         }
     }
 
+    pub(super) fn is_context_target_write_blocked(&self, target: &ContextTargetSnapshot) -> bool {
+        if self.active_mode_readonly() {
+            return true;
+        }
+        match &target.kind {
+            ContextTargetKind::NonEditableSurface => true,
+            ContextTargetKind::TableCell { block_id, .. } => self.is_table_block_readonly(block_id),
+            ContextTargetKind::EdgelessLabel { target, .. } => {
+                !self.is_edgeless_label_writable(target)
+            }
+            ContextTargetKind::BlockSelection { block_ids } => {
+                let Some(snap) = self.snapshot.as_deref() else {
+                    return false;
+                };
+                let index = crate::editor_session::SnapshotLockIndex::new(snap);
+                block_ids.iter().any(|id| {
+                    index.is_block_locked(id)
+                        || snap.block(id).is_some_and(|node| {
+                            crate::editor_session::any_locked_in_subtree(node, &index)
+                        })
+                })
+            }
+            ContextTargetKind::BodySelection {
+                anchor_block_id,
+                focus_block_id,
+                ..
+            } => {
+                let Some(snap) = self.snapshot.as_deref() else {
+                    return false;
+                };
+                let index = crate::editor_session::SnapshotLockIndex::new(snap);
+                index.is_block_locked(anchor_block_id)
+                    || index.is_block_locked(focus_block_id)
+                    || (anchor_block_id != focus_block_id
+                        && crate::editor_session::cross_block_selection_touches_locked(
+                            snap,
+                            &index,
+                            anchor_block_id,
+                            focus_block_id,
+                        ))
+            }
+        }
+    }
+
     pub(crate) fn can_execute_paste_on_target(&self, target: &ContextTargetSnapshot) -> bool {
-        !(self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly)
-            && !(self.mode == PlaygroundMode::Page && self.page_readonly)
-            && !matches!(target.kind, ContextTargetKind::NonEditableSurface)
+        !self.is_context_target_write_blocked(target)
             && self.overlays.active_text_field().is_none()
             && self.capture_context_target().as_ref() == Some(target)
     }
@@ -322,9 +364,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if (cut
-            && ((self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly)
-                || (self.mode == PlaygroundMode::Page && self.page_readonly)))
+        if (cut && self.is_context_target_write_blocked(target))
             || self.overlays.active_text_field().is_some()
             || self.capture_context_target().as_ref() != Some(target)
         {

@@ -116,12 +116,18 @@ impl PlaygroundView {
         if event.closes_block_submenu() && self.overlays.close_block_submenu() {
             cx.notify();
         }
-        if matches!(
-            &event,
-            OverlayEvent::OpenEquationEditor { .. } | OverlayEvent::OpenBookmarkPrompt { .. }
-        ) && self.active_mode_readonly()
-        {
-            return;
+        match &event {
+            OverlayEvent::OpenEquationEditor { target, .. }
+                if self.is_block_write_blocked(target.block_id()) =>
+            {
+                return;
+            }
+            OverlayEvent::OpenBookmarkPrompt { block_id }
+                if self.is_block_write_blocked(block_id) =>
+            {
+                return;
+            }
+            _ => {}
         }
         if matches!(
             &event,
@@ -184,7 +190,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::DragStart(block_id) => {
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     return;
                 }
                 if !self.commit_preedit_before_drag(block_id, window, cx) {
@@ -199,7 +205,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::DragHandlePress { block_id, anchor } => {
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     return;
                 }
                 if !self.commit_preedit_before_drag(block_id, window, cx) {
@@ -222,7 +228,7 @@ impl PlaygroundView {
                 return;
             }
             OverlayEvent::AddBlockBelow(block_id) => {
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     return;
                 }
                 if !self.commit_preedit_before_drag(block_id, window, cx) {

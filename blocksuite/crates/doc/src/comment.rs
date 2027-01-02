@@ -97,7 +97,10 @@ fn collect_comment_spans(
     value: &Any,
     spans: &mut Vec<(String, u64, u64)>,
 ) {
-    if let BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } = &block.content {
+    if let BlockContent::Paragraph { text, .. }
+    | BlockContent::List { text, .. }
+    | BlockContent::Callout { text, .. } = &block.content
+    {
         let mut offset = 0;
         for operation in &text.delta {
             if let TextDeltaOp::Insert { insert, format } = operation {
@@ -385,5 +388,32 @@ mod tests {
         for (name, delta, range, expected) in cases {
             assert_eq!(comment_quote(&delta, range), expected, "case={name}");
         }
+    }
+
+    #[test]
+    fn comment_spans_collects_callout_text_spans() {
+        let key = inline_comment_key("c-callout");
+        let callout = BlockNode {
+            id: "callout-1".into(),
+            flavour: "affine:callout".into(),
+            version: Some(1),
+            props: BTreeMap::new(),
+            content: BlockContent::Callout {
+                icon: "💡".into(),
+                background_color: None,
+                text: RichText {
+                    plain: "Note".into(),
+                    delta: vec![TextDeltaOp::Insert {
+                        insert: TextInsert::Text("Note".into()),
+                        format: Some(TextAttributes::from([(key.clone(), Any::True)])),
+                    }],
+                },
+            },
+            children: Vec::new(),
+        };
+        assert_eq!(
+            comment_spans(&callout, &key, &Any::False),
+            vec![("callout-1".into(), 0, 4)]
+        );
     }
 }

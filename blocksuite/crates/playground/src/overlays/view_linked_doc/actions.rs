@@ -207,7 +207,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_invite_from(menu.table_cell.is_some()) {
+        if self.is_block_write_blocked(&menu.block_id)
+            || !self.can_invite_from(menu.table_cell.is_some())
+        {
             return;
         }
         let Some(doc_id) = self.active_page_id().map(str::to_owned) else {
@@ -259,6 +261,9 @@ impl PlaygroundView {
 
         let menu = request.menu;
         let block = &menu.block_id;
+        if self.is_block_write_blocked(block) {
+            return None;
+        }
         let page = self.page()?;
         let (start, end) = if let Some((row, column)) = &menu.table_cell {
             if self.doc_revision() != request.revision || self.table_is_readonly() {
@@ -343,7 +348,7 @@ impl PlaygroundView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn insert_linked_doc_chips(
+    pub(in crate::overlays) fn insert_linked_doc_chips(
         &mut self,
         block_id: &str,
         table_cell: Option<&(String, String)>,
@@ -352,14 +357,18 @@ impl PlaygroundView {
         doc_ids: &[&str],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> blocksuite_playground_doc::DocResult {
+    ) -> blocksuite_playground_doc::DocResult<bool> {
+        if self.is_block_write_blocked(block_id) {
+            return Ok(false);
+        }
         if let Some((row_id, col_id)) = table_cell {
             self.insert_table_cell_reference_chips(
                 block_id, row_id, col_id, offset, delete_len, doc_ids, window, cx,
-            )
+            )?;
         } else {
-            self.insert_inline_reference_chips(block_id, offset, delete_len, doc_ids, window, cx)
+            self.insert_inline_reference_chips(block_id, offset, delete_len, doc_ids, window, cx)?;
         }
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -395,7 +404,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> blocksuite_playground_doc::DocResult<bool> {
-        if member_id.is_empty() {
+        if member_id.is_empty() || self.is_block_write_blocked(block_id) {
             return Ok(false);
         }
         let committed = if let Some((row_id, col_id)) = table_cell {
@@ -463,6 +472,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_block_write_blocked(&menu.block_id) {
+            return;
+        }
         let Some(mut handler) = self.on_import_doc.take() else {
             return;
         };
@@ -491,7 +503,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if docs.is_empty() || self.active_mode_readonly() || self.page_generation() != expected_gen
+        if docs.is_empty()
+            || self.is_block_write_blocked(&menu.block_id)
+            || self.page_generation() != expected_gen
         {
             return;
         }

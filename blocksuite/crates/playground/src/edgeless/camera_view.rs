@@ -254,6 +254,9 @@ impl PlaygroundView {
         zoom: f32,
         cx: &mut Context<Self>,
     ) {
+        if !pan_x.is_finite() || !pan_y.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         // A camera set against the measured pane supersedes its initial whole-board fit.
         if self
             .embedded_probe
@@ -271,6 +274,9 @@ impl PlaygroundView {
     }
 
     pub fn set_edgeless_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         self.pending_edgeless_focus = None;
         self.edgeless_camera_transition = None;
         let (vp_origin, vp_size) = self.canvas_rect_cached();
@@ -287,6 +293,9 @@ impl PlaygroundView {
     }
 
     pub fn set_edgeless_pan(&mut self, pan_x: f32, pan_y: f32, cx: &mut Context<Self>) {
+        if !pan_x.is_finite() || !pan_y.is_finite() {
+            return;
+        }
         self.pending_edgeless_focus = None;
         self.edgeless_camera_transition = None;
         self.edgeless.set_pan(pan_x, pan_y);
@@ -401,13 +410,20 @@ impl PlaygroundView {
                 }
             }
         }
+        let delta = event.delta.pixel_delta(px(SCROLL_LINE));
+        if !f32::from(delta.x).is_finite()
+            || !f32::from(delta.y).is_finite()
+            || !f32::from(event.position.x).is_finite()
+            || !f32::from(event.position.y).is_finite()
+        {
+            return;
+        }
         let now_ms = self.now_ms(cx);
         self.touch_selection_menu_open = false;
         self.overlays.close_context_menu(now_ms);
         self.pending_edgeless_focus = None;
         self.edgeless_camera_transition = None;
         self.edgeless_pan_fling = None;
-        let delta = event.delta.pixel_delta(px(SCROLL_LINE));
         let (vp_origin, _) = self.canvas_rect_cached();
         if event.modifiers.control || event.modifiers.platform || self.edgeless_scroll_zoom {
             let target_zoom = blocksuite_editor::edgeless::EdgelessCamera::normalize_wheel_delta_y(
@@ -437,7 +453,12 @@ impl PlaygroundView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_region_drag_active() || event.delta.abs() < 1e-6 {
+        if self.is_region_drag_active()
+            || !event.delta.is_finite()
+            || event.delta.abs() < 1e-6
+            || !f32::from(event.position.x).is_finite()
+            || !f32::from(event.position.y).is_finite()
+        {
             return;
         }
         self.pending_edgeless_focus = None;
@@ -647,5 +668,41 @@ mod tests {
             })
         })
         .expect("verify transition stays cleared next frame");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn set_camera_zoom_pan_and_pinch_reject_non_finite_and_non_positive_zoom() {
+        let (_platform, app, win, hw) = start_edgeless_toolbar_view();
+        hw.request_frame();
+
+        app.update(|cx| {
+            win.update(cx, |v, window, cx| {
+                v.set_edgeless_camera(50.0, 80.0, 1.5, cx);
+                let baseline = v.edgeless_camera();
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -2.0] {
+                    v.set_edgeless_camera(bad, 80.0, bad, cx);
+                    assert_eq!(v.edgeless_camera(), baseline);
+                    v.set_edgeless_zoom(bad, cx);
+                    assert_eq!(v.edgeless_camera(), baseline);
+                    if !bad.is_finite() {
+                        v.set_edgeless_pan(bad, 80.0, cx);
+                        assert_eq!(v.edgeless_camera(), baseline);
+                        v.on_edgeless_pinch(
+                            &ui::PinchEvent {
+                                position: point(px(300.0), px(200.0)),
+                                delta: bad,
+                                modifiers: Modifiers::none(),
+                                phase: TouchPhase::Moved,
+                            },
+                            window,
+                            cx,
+                        );
+                        assert_eq!(v.edgeless_camera(), baseline);
+                    }
+                }
+            })
+        })
+        .expect("camera non-finite guard");
     }
 }

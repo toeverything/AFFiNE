@@ -17,7 +17,11 @@ struct ConversionSource {
 }
 
 impl PlaygroundView {
-    pub(super) fn can_convert_to_database(&self, snapshot: &PageSnapshot, ids: &[String]) -> bool {
+    pub(in crate::overlays) fn can_convert_to_database(
+        &self,
+        snapshot: &PageSnapshot,
+        ids: &[String],
+    ) -> bool {
         self.database_conversion_sources(snapshot, ids).is_some()
     }
 
@@ -32,6 +36,7 @@ impl PlaygroundView {
             return None;
         }
         let root = snapshot.root.as_ref()?;
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(snapshot);
         let mut remaining: HashSet<_> = ids.iter().map(String::as_str).collect();
         let mut sources = Vec::new();
         let mut pending = vec![(root, None, 0, false, false)];
@@ -44,6 +49,8 @@ impl PlaygroundView {
             if selected {
                 if inside_database
                     || !matches!(block.flavour.as_str(), "affine:paragraph" | "affine:list")
+                    || lock_index.is_block_locked(&block.id)
+                    || crate::editor_session::any_locked_in_subtree(block, &lock_index)
                 {
                     return None;
                 }

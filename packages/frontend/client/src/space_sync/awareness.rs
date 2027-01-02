@@ -144,17 +144,20 @@ impl AwarenessBridge {
             doc.local = Some(payload);
             doc.dirty = true;
         }
-        self.tick(peer, now_ms)
+        self.tick(peer, now_ms).map(|_| ())
     }
 
     /// Publish a waiting local change, renew local state, and expire silent peers.
-    pub fn tick(&mut self, peer: &mut dyn DocumentPeer, now_ms: i64) -> ClientResult<()> {
+    /// Returns `true` when the collaborator list changed (such as when silent peers expired or
+    /// remote presence cleared on suspend).
+    pub fn tick(&mut self, peer: &mut dyn DocumentPeer, now_ms: i64) -> ClientResult<bool> {
         let Some(doc) = self.active.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         if peer.state() != PeerSyncState::Ready || !doc.subscribed {
+            let had_remote = doc.room.remote_payloads().next().is_some();
             self.suspend();
-            return Ok(());
+            return Ok(had_remote);
         }
         let due = self
             .last_publish_ms
@@ -172,7 +175,7 @@ impl AwarenessBridge {
                 .map_err(doc_error)?;
             peer.publish_awareness(doc.address.clone(), update, now_ms)?;
         }
-        Ok(())
+        Ok(!renewal.expired_clients.is_empty())
     }
 
     fn confirm_subscription(
@@ -185,7 +188,7 @@ impl AwarenessBridge {
         {
             peer.request_awareness(doc.address.clone(), now_ms)?;
             doc.subscribed = true;
-            self.tick(peer, now_ms)?;
+            let _ = self.tick(peer, now_ms)?;
         }
         Ok(())
     }
@@ -905,5 +908,187 @@ mod tests {
             assert!(!bridge.on_event(&mut peer, &update, 101).unwrap());
             assert!(recorder.take_calls().is_empty());
         }
+    }
+
+    #[test]
+    fn tick_reports_expired_collaborators_and_notifies_workspace_editor_without_remote_packets() {
+        use blocksuite_playground_doc::awareness::AWARENESS_EXPIRE_TIMEOUT_MS;
+
+        let recorder = RecordingPeer::default();
+        let mut peer = recorder.handle();
+        let address = page("p-expire");
+
+        // 1. Direct AwarenessBridge::tick returns false before timeout and true when remote expires.
+        let mut bridge = AwarenessBridge::new(11);
+        bridge.open(&mut peer, address.clone(), 0).unwrap();
+        join(&mut bridge, &mut peer, address.clone(), 0);
+        let mut remote = RoomAwareness::new(22).unwrap();
+        let update = PeerSyncEvent::Awareness {
+            address: address.clone(),
+            update_v1: remote.set_local_payload(&caret("b1"), 10).unwrap(),
+        };
+        assert!(bridge.on_event(&mut peer, &update, 10).unwrap());
+        assert_eq!(bridge.collaborators().len(), 1);
+        assert!(
+            !bridge
+                .tick(&mut peer, 10 + AWARENESS_EXPIRE_TIMEOUT_MS as i64 - 1)
+                .unwrap()
+        );
+        assert_eq!(bridge.collaborators().len(), 1);
+        assert!(
+            bridge
+                .tick(&mut peer, 10 + AWARENESS_EXPIRE_TIMEOUT_MS as i64)
+                .unwrap()
+        );
+        assert!(bridge.collaborators().is_empty());
+
+        // 2. WorkspaceAwareness::tick wakes attached editor and clears remote presence with 0 remote packets.
+        let mut ws = WorkspaceAwareness::default();
+        let handle = ws.workspace(scope("alice"), "ws-1".into());
+        let editor = handle.attach("p-expire", SyncWake::default()).unwrap();
+        let read_remote = editor.remote();
+        let mut waiter = editor.changed.waiter();
+        ws.on_event(
+            &mut peer,
+            &PeerSyncEvent::Subscribed {
+                addresses: vec![address.clone()],
+            },
+            0,
+        );
+        ws.on_event(&mut peer, &update, 10);
+        assert_eq!(read_remote().len(), 1);
+        assert!(waiter.take());
+
+        // Tick before timeout: collaborator stays and no spurious wake.
+        ws.tick(&mut peer, 10 + AWARENESS_EXPIRE_TIMEOUT_MS as i64 - 1);
+        assert_eq!(read_remote().len(), 1);
+        assert!(!waiter.take());
+
+        // Tick at timeout with zero new remote packets: collaborator expires and wakes editor.
+        ws.tick(&mut peer, 10 + AWARENESS_EXPIRE_TIMEOUT_MS as i64);
+        assert!(read_remote().is_empty());
+        assert!(
+            waiter.take(),
+            "expiring silent collaborator on pure tick() must wake editor"
+        );
+    }
+
+    #[test]
+    fn tick_clears_expired_collaborator_and_wakes_editor_even_when_publish_fails() {
+        use blocksuite_playground_doc::awareness::AWARENESS_EXPIRE_TIMEOUT_MS;
+
+        use crate::remote::{
+            PeerInput, PeerTransportAction, PushUpdate, RemoteError, RemoteResult,
+        };
+
+        struct FailingPublishPeer<P> {
+            inner: P,
+            fail_publish: bool,
+        }
+
+        impl<P: DocumentPeer> DocumentPeer for FailingPublishPeer<P> {
+            fn state(&self) -> PeerSyncState {
+                self.inner.state()
+            }
+            fn pending_pushes(&self) -> usize {
+                self.inner.pending_pushes()
+            }
+            fn load(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.inner.load(address, now_ms)
+            }
+            fn diff(
+                &mut self,
+                address: DocAddress,
+                state_vector_v1: Vec<u8>,
+                now_ms: i64,
+            ) -> RemoteResult<()> {
+                self.inner.diff(address, state_vector_v1, now_ms)
+            }
+            fn push(&mut self, update: PushUpdate, now_ms: i64) -> RemoteResult<()> {
+                self.inner.push(update, now_ms)
+            }
+            fn subscribe(&mut self, addresses: &[DocAddress], now_ms: i64) -> RemoteResult<()> {
+                self.inner.subscribe(addresses, now_ms)
+            }
+            fn unsubscribe(&mut self, addresses: &[DocAddress], now_ms: i64) -> RemoteResult<()> {
+                self.inner.unsubscribe(addresses, now_ms)
+            }
+            fn delete(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.inner.delete(address, now_ms)
+            }
+            fn discard(&mut self, address: &DocAddress) {
+                self.inner.discard(address);
+            }
+            fn request_inventory(&mut self, now_ms: i64) -> RemoteResult<()> {
+                self.inner.request_inventory(now_ms)
+            }
+            fn request_awareness(&mut self, address: DocAddress, now_ms: i64) -> RemoteResult<()> {
+                self.inner.request_awareness(address, now_ms)
+            }
+            fn publish_awareness(
+                &mut self,
+                address: DocAddress,
+                update_v1: Vec<u8>,
+                now_ms: i64,
+            ) -> RemoteResult<()> {
+                if self.fail_publish {
+                    return Err(RemoteError::TransientNetwork);
+                }
+                self.inner.publish_awareness(address, update_v1, now_ms)
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                self.inner.drain_events()
+            }
+            fn on_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
+                self.inner.on_input(input, now_ms)
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                self.inner.next_transport_action()
+            }
+        }
+
+        let recorder = RecordingPeer::default();
+        let mut peer = FailingPublishPeer {
+            inner: recorder.handle(),
+            fail_publish: false,
+        };
+        let address = page("p-expire-err");
+        let mut ws = WorkspaceAwareness::default();
+        let handle = ws.workspace(scope("alice"), "ws-1".into());
+        let editor = handle.attach("p-expire-err", SyncWake::default()).unwrap();
+        let read_remote = editor.remote();
+        let mut waiter = editor.changed.waiter();
+
+        ws.on_event(
+            &mut peer,
+            &PeerSyncEvent::Subscribed {
+                addresses: vec![address.clone()],
+            },
+            0,
+        );
+        // Set local payload so tick() attempts local renewal at expiry time.
+        editor.publish(caret("local-b1"));
+        ws.tick(&mut peer, 5);
+
+        let mut remote = RoomAwareness::new(22).unwrap();
+        let update = PeerSyncEvent::Awareness {
+            address,
+            update_v1: remote.set_local_payload(&caret("remote-b1"), 10).unwrap(),
+        };
+        ws.on_event(&mut peer, &update, 10);
+        assert_eq!(read_remote().len(), 1);
+        assert!(waiter.take());
+
+        // Inject publish_awareness failure on the exact tick where remote expires and local renews.
+        peer.fail_publish = true;
+        ws.tick(&mut peer, 10 + AWARENESS_EXPIRE_TIMEOUT_MS as i64);
+        assert!(
+            read_remote().is_empty(),
+            "ghost collaborator must be cleared even if local renewal publish fails"
+        );
+        assert!(
+            waiter.take(),
+            "editor must still wake when remote expires and local renewal publish fails"
+        );
     }
 }

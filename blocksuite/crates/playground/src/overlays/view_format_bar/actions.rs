@@ -30,6 +30,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.is_editor_write_blocked() {
+            return Ok(());
+        }
         if let Some(expected) = expected_page_text {
             let live = self
                 .editor
@@ -169,6 +172,9 @@ impl PlaygroundView {
             return Ok(());
         }
         let block_id = selection.anchor.block_id.clone();
+        if self.is_block_write_blocked(&block_id) {
+            return Ok(());
+        }
         let from = selection.anchor.offset().min(selection.focus.offset());
         let to = selection.anchor.offset().max(selection.focus.offset());
         let initial = self

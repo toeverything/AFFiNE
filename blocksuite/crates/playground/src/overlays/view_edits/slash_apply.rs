@@ -18,6 +18,9 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        if self.is_block_write_blocked(block_id) {
+            return Ok(());
+        }
         let snapshot = self
             .snapshot
             .clone()

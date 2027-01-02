@@ -79,8 +79,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        let readonly = (self.mode == crate::PlaygroundMode::Page && self.page_readonly)
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly);
+        let readonly = self.is_block_write_blocked(block_id);
         if readonly && command != SlashCommand::Copy {
             return Ok(());
         }
@@ -414,9 +413,7 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
-        if (self.mode == crate::PlaygroundMode::Page && self.page_readonly)
-            || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
-        {
+        if self.is_block_write_blocked(block_id) {
             return Ok(());
         }
         self.insert_embed_at(
@@ -456,6 +453,15 @@ impl PlaygroundView {
             .and_then(|root| find_parent(root, block_id))
             .ok_or_else(|| DocError::BlockNotFound(block_id.to_string()))?;
         let parent_id = parent.id.as_str();
+        let lock_index = crate::editor_session::SnapshotLockIndex::new(&snapshot);
+        if lock_index.is_block_locked(block_id) || lock_index.is_block_locked(parent_id) {
+            return Ok(String::new());
+        }
+        let should_remove_empty = remove_empty_block
+            && snapshot.block(block_id).is_some_and(|node| {
+                block_is_empty_after_strip(node, strip)
+                    && !crate::editor_session::any_locked_in_subtree(node, &lock_index)
+            });
         let fresh = self.fresh_block_id();
         let before = self.selection_snapshot();
         let now = self.now_ms(cx) as u64;
@@ -475,7 +481,7 @@ impl PlaygroundView {
                 Some(slot as u64 + 1),
                 now,
             )?;
-            if remove_empty_block {
+            if should_remove_empty {
                 page.delete_block_subtree(parent_id, block_id, now)?;
             } else if let Some((offset, len)) = strip {
                 page.remove_text(block_id, "prop:text", offset, len, now)?;
@@ -487,7 +493,7 @@ impl PlaygroundView {
         {
             page.set_undo_selection_snapshot(before)?;
         }
-        if remove_empty_block {
+        if should_remove_empty {
             self.editor.selection = None;
         } else if let Some((offset, _)) = strip {
             self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(block_id, offset)));

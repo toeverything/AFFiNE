@@ -93,11 +93,7 @@ impl PlaygroundView {
                 block_id,
                 action: CalloutAction::ToggleIconPicker,
             } => {
-                let readonly = match self.mode {
-                    PlaygroundMode::Page => self.page_readonly,
-                    PlaygroundMode::Edgeless => self.edgeless_readonly,
-                };
-                if readonly
+                if self.is_block_write_blocked(block_id)
                     || !self
                         .active_overlay_target()
                         .is_some_and(|(snapshot, layout, _)| {
@@ -141,7 +137,7 @@ impl PlaygroundView {
                 block_id,
                 action: CalloutAction::Delete,
             } => {
-                if !self.active_mode_readonly()
+                if !self.is_block_write_blocked(block_id)
                     && let Err(error) = self.execute_block_menu_action(
                         block_id,
                         BlockMenuAction::Delete,
@@ -210,15 +206,19 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::Edit => {
-                if !self.active_mode_readonly() {
+                if !self.is_block_write_blocked(block_id) {
                     self.overlays
                         .open_bookmark_edit_prompt(block_id.to_owned(), url, now_ms);
                     cx.notify();
                 }
             }
-            BookmarkToolbarAction::EditDescription => self.open_media_card_alias(block_id, cx),
+            BookmarkToolbarAction::EditDescription => {
+                if !self.is_block_write_blocked(block_id) {
+                    self.open_media_card_alias(block_id, cx);
+                }
+            }
             BookmarkToolbarAction::Caption => {
-                if !self.active_mode_readonly() {
+                if !self.is_block_write_blocked(block_id) {
                     self.dispatch_overlay_event(
                         OverlayEvent::EditCaption {
                             block_id: block_id.to_string(),
@@ -229,7 +229,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::SetStyle(style) => {
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     return;
                 }
                 let before = self.selection_snapshot();
@@ -259,7 +259,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::ConvertToInline | BookmarkToolbarAction::ConvertToEmbed => {
-                if self.active_mode_readonly() {
+                if self.is_block_write_blocked(block_id) {
                     return;
                 }
                 let Some(clean_url) = sanitize_url(&url).filter(|u| !u.starts_with('#')) else {
@@ -349,7 +349,7 @@ impl PlaygroundView {
                 self.reload_link_preview_block(block_id, cx);
             }
             BookmarkToolbarAction::Duplicate => {
-                if !self.active_mode_readonly()
+                if !self.is_block_write_blocked(block_id)
                     && let Err(error) = self.execute_block_menu_action(
                         block_id,
                         BlockMenuAction::Duplicate,
@@ -361,7 +361,7 @@ impl PlaygroundView {
                 }
             }
             BookmarkToolbarAction::Delete => {
-                if !self.active_mode_readonly()
+                if !self.is_block_write_blocked(block_id)
                     && let Err(error) = self.execute_block_menu_action(
                         block_id,
                         BlockMenuAction::Delete,

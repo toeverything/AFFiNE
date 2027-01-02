@@ -52,11 +52,11 @@ pub(crate) enum ContextTargetKind {
     NonEditableSurface,
 }
 
-struct ResolvedContextMenu {
+pub(in crate::overlays) struct ResolvedContextMenu {
     target: Option<ContextTargetSnapshot>,
     can_copy: bool,
-    can_cut: bool,
-    can_paste: bool,
+    pub(in crate::overlays) can_cut: bool,
+    pub(in crate::overlays) can_paste: bool,
     link_url: Option<String>,
 }
 
@@ -150,7 +150,7 @@ impl PlaygroundView {
     /// Single-point resolution for right-click `(x, y)`: transitions editor focus cleanly
     /// (clearing stale inline/overlay editors and in-flight body composition) and derives
     /// the exact target snapshot, enabled actions, and link URL from `(x, y)` alone.
-    fn resolve_context_menu_at(
+    pub(in crate::overlays) fn resolve_context_menu_at(
         &mut self,
         x: f32,
         y: f32,
@@ -183,18 +183,24 @@ impl PlaygroundView {
                 {
                     self.dismiss_overlay_text_fields(window, cx);
                     self.clear_body_selection(window, cx);
-                    if !readonly && !keep_cell_sel {
+                    let cell_readonly = readonly || self.is_table_block_readonly(&block_id);
+                    if !cell_readonly && !keep_cell_sel {
                         self.focus_table_cell(block_id, row_id, col_id, Some((x, y)), window, cx);
                     }
                     let has_sel = self
                         .table_cell
                         .as_ref()
                         .is_some_and(|c| !c.input.selection.is_empty());
+                    let target = self.capture_context_target();
+                    let blocked = cell_readonly
+                        || target
+                            .as_ref()
+                            .is_some_and(|t| self.is_context_target_write_blocked(t));
                     return Some(ResolvedContextMenu {
-                        target: self.capture_context_target(),
+                        target,
                         can_copy: has_sel,
-                        can_cut: !readonly && has_sel,
-                        can_paste: !readonly,
+                        can_cut: !blocked && has_sel,
+                        can_paste: !blocked,
                         link_url,
                     });
                 }
@@ -230,11 +236,16 @@ impl PlaygroundView {
                         return Some(non_editable(self, link_url));
                     };
                     self.change_selection(DocumentSelection::caret(pt), window, cx);
+                    let target = self.capture_context_target();
+                    let blocked = readonly
+                        || target
+                            .as_ref()
+                            .is_some_and(|t| self.is_context_target_write_blocked(t));
                     return Some(ResolvedContextMenu {
-                        target: self.capture_context_target(),
+                        target,
                         can_copy: false,
                         can_cut: false,
-                        can_paste: !readonly,
+                        can_paste: !blocked,
                         link_url,
                     });
                 };
@@ -250,15 +261,20 @@ impl PlaygroundView {
                         self.announce_selection(cx);
                         window.notify_text_input_changed(&self.editor_focus);
                     }
-                    let can_paste = !readonly
+                    let target = self.capture_context_target();
+                    let blocked = readonly
+                        || target
+                            .as_ref()
+                            .is_some_and(|t| self.is_context_target_write_blocked(t));
+                    let can_paste = !blocked
                         && layout.blocks.iter().any(|b| {
                             self.editor.block_selection.contains(&b.block_id)
                                 && !matches!(b.body.kind, FlowKind::Title)
                         });
                     return Some(ResolvedContextMenu {
-                        target: self.capture_context_target(),
+                        target,
                         can_copy: true,
-                        can_cut: !readonly,
+                        can_cut: !blocked,
                         can_paste,
                         link_url,
                     });
@@ -281,11 +297,16 @@ impl PlaygroundView {
                     );
                 }
                 let has_sel = self.editor.selection.as_ref().is_some_and(|s| !s.empty());
+                let target = self.capture_context_target();
+                let blocked = readonly
+                    || target
+                        .as_ref()
+                        .is_some_and(|t| self.is_context_target_write_blocked(t));
                 ResolvedContextMenu {
-                    target: self.capture_context_target(),
+                    target,
                     can_copy: has_sel,
-                    can_cut: !readonly && has_sel,
-                    can_paste: !readonly,
+                    can_cut: !blocked && has_sel,
+                    can_paste: !blocked,
                     link_url,
                 }
             }
@@ -320,11 +341,16 @@ impl PlaygroundView {
                         .label_editor()
                         .is_some_and(|e| !e.input.selection.is_empty());
                     let readonly = self.edgeless_readonly;
+                    let target = self.capture_context_target();
+                    let blocked = readonly
+                        || target
+                            .as_ref()
+                            .is_some_and(|t| self.is_context_target_write_blocked(t));
                     return Some(ResolvedContextMenu {
-                        target: self.capture_context_target(),
+                        target,
                         can_copy: has_sel,
-                        can_cut: !readonly && has_sel,
-                        can_paste: !readonly,
+                        can_cut: !blocked && has_sel,
+                        can_paste: !blocked,
                         link_url: None,
                     });
                 }
@@ -370,11 +396,16 @@ impl PlaygroundView {
                 }
                 let readonly = self.edgeless_readonly;
                 let has_sel = self.editor.selection.as_ref().is_some_and(|s| !s.empty());
+                let target = self.capture_context_target();
+                let blocked = readonly
+                    || target
+                        .as_ref()
+                        .is_some_and(|t| self.is_context_target_write_blocked(t));
                 ResolvedContextMenu {
-                    target: self.capture_context_target(),
+                    target,
                     can_copy: has_sel,
-                    can_cut: !readonly && has_sel,
-                    can_paste: !readonly,
+                    can_cut: !blocked && has_sel,
+                    can_paste: !blocked,
                     link_url,
                 }
             }
