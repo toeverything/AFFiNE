@@ -22,6 +22,7 @@ mod entitlement;
 mod gate;
 mod housekeeping;
 mod invalidation;
+mod journal;
 mod legacy_workspace;
 mod lifecycle;
 mod payment;

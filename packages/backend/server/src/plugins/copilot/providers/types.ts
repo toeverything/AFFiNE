@@ -36,6 +36,7 @@ export const PromptToolsSchema = z
     'docRead',
     'docCanvasRead',
     'docSearch',
+    'journalSearch',
     'docCreate',
     'docUpdate',
     'docUpdateMeta',

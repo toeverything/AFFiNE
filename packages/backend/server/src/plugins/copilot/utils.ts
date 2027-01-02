@@ -67,7 +67,7 @@ export function getTools(
       case 'searchWorkspace':
         if (value === false) {
           result = result.filter(tool => {
-            return tool !== 'docSearch';
+            return tool !== 'docSearch' && tool !== 'journalSearch';
           });
         }
         break;

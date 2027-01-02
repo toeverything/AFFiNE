@@ -181,7 +181,7 @@ pub(super) async fn load_legacy_active_doc_ids(
   .await
 }
 
-async fn load_root<T: Send + 'static>(
+pub(super) async fn load_root<T: Send + 'static>(
   pool: &PgPool,
   workspace_id: &str,
   include_active: bool,
@@ -316,7 +316,7 @@ fn invalid_shape() -> RuntimeError {
 
 type RootMaps<'a> = (Option<y_octo::ReadMap<'a>>, Option<y_octo::ReadMap<'a>>);
 
-fn root_maps(doc: &ReadDoc) -> RuntimeResult<RootMaps<'_>> {
+pub(super) fn root_maps(doc: &ReadDoc) -> RuntimeResult<RootMaps<'_>> {
   for name in ["meta", "spaces"] {
     if doc.array(name).is_some_and(|array| !array.is_empty()) {
       return Err(invalid_shape());
@@ -367,7 +367,7 @@ fn charge_output(budget: &mut usize, bytes: usize) -> RuntimeResult<()> {
   Ok(())
 }
 
-fn project_legacy_root(doc: &ReadDoc, workspace_id: &str) -> RuntimeResult<LegacyWorkspace> {
+pub(super) fn project_legacy_root(doc: &ReadDoc, workspace_id: &str) -> RuntimeResult<LegacyWorkspace> {
   let (meta, spaces) = root_maps(doc)?;
   let mut budget = LEGACY_ROOT_MAX_INPUT_BYTES;
   let mut facts = WorkspaceFacts {
@@ -547,7 +547,7 @@ fn array_items(value: ReadValue<'_>) -> Option<impl Iterator<Item = ReadValue<'_
   )
 }
 
-fn field<'a>(value: ReadValue<'a>, key: &str) -> Option<ReadValue<'a>> {
+pub(super) fn field<'a>(value: ReadValue<'a>, key: &str) -> Option<ReadValue<'a>> {
   match value {
     ReadValue::Map(map) => map.get(key),
     ReadValue::Any(any) => any.get(key).map(ReadValue::Any),
