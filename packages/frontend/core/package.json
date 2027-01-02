@@ -109,7 +109,7 @@
     "@vanilla-extract/css": "^1.21.3",
     "fake-indexeddb": "^6.0.0",
     "happy-dom": "^21.0.0",
-    "vite": "^7.3.7",
+    "vite": "^8.0.0",
     "vitest": "^4.1.11"
   }
 }
