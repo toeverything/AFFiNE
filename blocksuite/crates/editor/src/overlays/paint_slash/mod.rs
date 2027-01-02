@@ -309,6 +309,41 @@ impl Overlays {
         }
 
         if max_scroll > 0.0 {
+            // Smooth top/bottom edge fades when rows continue beyond the scroll viewport.
+            if scroll < max_scroll - 1.0 {
+                const FADE_STEPS: usize = 4;
+                const FADE_ALPHAS: [f32; FADE_STEPS] = [0.14, 0.38, 0.68, 0.94];
+                let fade_h = 20.0_f32.min(list_height * 0.25);
+                let step_h = (fade_h / FADE_STEPS as f32).max(1.0);
+                for (i, alpha) in FADE_ALPHAS.into_iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(list_height - fade_h + i as f32 * step_h))
+                            .w(px(list_width))
+                            .h(px(step_h + 0.5))
+                            .bg(palette.panel.opacity(alpha)),
+                    );
+                }
+            }
+            if scroll > 1.0 {
+                const FADE_STEPS: usize = 4;
+                const FADE_ALPHAS: [f32; FADE_STEPS] = [0.94, 0.68, 0.38, 0.14];
+                let fade_h = 16.0_f32.min(list_height * 0.2);
+                let step_h = (fade_h / FADE_STEPS as f32).max(1.0);
+                for (i, alpha) in FADE_ALPHAS.into_iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(i as f32 * step_h))
+                            .w(px(list_width))
+                            .h(px(step_h + 0.5))
+                            .bg(palette.panel.opacity(alpha)),
+                    );
+                }
+            }
             let thumb_height = (list_height * list_height / content_height)
                 .max(24.0)
                 .round();
@@ -321,7 +356,7 @@ impl Overlays {
                     .w(px(3.0))
                     .h(px(thumb_height))
                     .rounded(px(1.5))
-                    .bg(palette.text_secondary.opacity(0.35)),
+                    .bg(palette.text_secondary.opacity(0.48)),
             );
         }
 

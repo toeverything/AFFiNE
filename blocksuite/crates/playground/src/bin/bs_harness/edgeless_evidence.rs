@@ -357,8 +357,19 @@ pub(super) fn render_edgeless_evidence(out_dir: &Path) -> Result<()> {
                 None,
                 2,
             )?;
+            page.add_block(
+                "d-p1",
+                BlockSpec::List {
+                    list_type: blocksuite_playground_doc::schema::ListType::Bulleted,
+                    text: "First step (target parent)".into(),
+                    checked: false,
+                    order: None,
+                },
+                Some("d-note"),
+                None,
+                3,
+            )?;
             for (id, txt) in [
-                ("d-p1", "First step (target parent)"),
                 ("d-p2", "Second step (sibling)"),
                 ("d-p3", "Move me under First step"),
             ] {
@@ -415,6 +426,18 @@ pub(super) fn render_edgeless_evidence(out_dir: &Path) -> Result<()> {
 
         session.overlay(playground::overlays::OverlayEvent::PointerUp)?;
         session.settle(200);
+        session.view(|v, _| {
+            let snap = v.page_snapshot().expect("snapshot after drag drop");
+            let d_p1 = snap.block("d-p1").expect("d-p1 block exists");
+            assert!(
+                d_p1.children.iter().any(|child| child.id == "d-p3"),
+                "expected d-p3 to be indented as a direct child of d-p1, got children: {:?}",
+                d_p1.children
+                    .iter()
+                    .map(|c| c.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        })?;
         save_session_png(
             &session,
             &out_dir.join("14c-page-drag-after-indented-1280x800.png"),
@@ -432,6 +455,7 @@ pub(super) fn render_edgeless_evidence(out_dir: &Path) -> Result<()> {
             anchor: menu_anchor,
         })?;
         session.overlay(playground::overlays::OverlayEvent::PointerUp)?;
+        session.frame()?;
         session.overlay(playground::overlays::OverlayEvent::Format(
             playground::overlays::FormatAction::TurnInto,
         ))?;

@@ -384,12 +384,8 @@ impl Overlays {
             )
             .snapshot_text(Key::EditorCommonClose.t(scene.locale))
             .child(close_glyph);
-        let status = if matches!(slot, Some(ImageSlot::Unavailable)) {
-            Key::EditorImageLightboxLoadingFailed
-        } else {
-            Key::EditorImageLightboxLoading
-        }
-        .t(scene.locale);
+        let status_key = lightbox_status_key(slot);
+        let status = status_key.map(|key| key.t(scene.locale));
         let mut image_el = div()
             .id("image-lightbox-viewport")
             .relative()
@@ -416,12 +412,23 @@ impl Overlays {
                     .when_some(image, |el, image| {
                         el.child(img(image.clone()).w(px(img_w)).h(px(img_h)))
                     })
-                    .when(image.is_none(), |el| {
-                        el.flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(palette.text_primary)
-                            .child(status)
+                    .when_some(status.filter(|_| image.is_none()), |el, status| {
+                        el.flex().items_center().justify_center().child(
+                            div()
+                                .bg(palette.panel)
+                                .border_1()
+                                .border_color(palette.border)
+                                .rounded(px(8.0))
+                                .px(px(16.0))
+                                .py(px(10.0))
+                                .text_color(palette.text_primary)
+                                .snapshot(
+                                    ui::snap_id!("overlay.image_lightbox.status"),
+                                    Some(ui::snap_id!("overlay.image_lightbox.image")),
+                                )
+                                .snapshot_text(status)
+                                .child(status),
+                        )
                     }),
             );
         if interactive {
@@ -466,10 +473,7 @@ impl Overlays {
 
         let mut backdrop = place(FlowRect::new(0.0, 0.0, win_w, win_h))
             .id("image-lightbox")
-            .bg(palette
-                .theme
-                .css_var("--affine-v2-layer-background-modal")
-                .unwrap_or(palette.background))
+            .bg(ui::Hsla::black().opacity(0.88))
             .opacity(progress)
             .flex()
             .flex_col()
@@ -545,5 +549,50 @@ impl Overlays {
                 }));
         }
         Some(backdrop.into_any_element())
+    }
+}
+
+fn lightbox_status_key(slot: Option<&ImageSlot>) -> Option<Key> {
+    match slot {
+        Some(ImageSlot::Ready(_)) => None,
+        Some(ImageSlot::Unavailable) => Some(Key::EditorImageLightboxLoadingFailed),
+        Some(ImageSlot::Loading(_)) | None => Some(Key::EditorImageLightboxLoading),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use ui::RenderImage;
+
+    fn dummy_render_image() -> Arc<RenderImage> {
+        let mut img_buf = image::RgbaImage::new(2, 2);
+        for pixel in img_buf.pixels_mut() {
+            *pixel = image::Rgba([0x40, 0x80, 0xc0, 0xff]);
+        }
+        Arc::new(RenderImage::new(vec![image::Frame::new(img_buf)]))
+    }
+
+    #[test]
+    fn lightbox_status_key_transitions_ready_loading_unavailable() {
+        let ready = ImageSlot::Ready(dummy_render_image());
+        assert_eq!(lightbox_status_key(Some(&ready)), None);
+
+        let loading = ImageSlot::Loading(Some((640, 480)));
+        assert_eq!(
+            lightbox_status_key(Some(&loading)),
+            Some(Key::EditorImageLightboxLoading)
+        );
+        assert_eq!(
+            lightbox_status_key(None),
+            Some(Key::EditorImageLightboxLoading)
+        );
+
+        let unavailable = ImageSlot::Unavailable;
+        assert_eq!(
+            lightbox_status_key(Some(&unavailable)),
+            Some(Key::EditorImageLightboxLoadingFailed)
+        );
     }
 }

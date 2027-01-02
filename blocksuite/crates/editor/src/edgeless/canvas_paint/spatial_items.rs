@@ -464,7 +464,7 @@ pub(super) fn paint_dragged_mindmap_node(
         viewport.origin -= point(px(dx), px(dy));
         let transform =
             TransformationMatrix::unit().translate(point(ScaledPixels(dx), ScaledPixels(dy)));
-        window.with_element_opacity(Some(0.3), |window| {
+        window.with_element_opacity(Some(0.88), |window| {
             window.with_paint_transformation(transform, |window| {
                 surfaces[layer].paint_item(index, viewport, None, None, None, window, cx);
             });

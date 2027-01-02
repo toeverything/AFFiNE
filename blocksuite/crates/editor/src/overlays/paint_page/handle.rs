@@ -542,8 +542,13 @@ impl Overlays {
             let ghost_h = 36.0_f32;
             let gx = (sx + 14.0).clamp(4.0, (scene.window.0 - ghost_w - 4.0).max(4.0));
             let top_offset = (scene.window.1 - viewport.height - scene.bottom_inset).max(0.0);
-            let gy =
-                (sy - top_offset - 14.0).clamp(4.0, (viewport.height - ghost_h - 4.0).max(4.0));
+            let max_gy = (viewport.height - ghost_h - 4.0).max(4.0);
+            let below_gy = sy - top_offset + 14.0;
+            let gy = if below_gy + ghost_h > viewport.height - 4.0 {
+                (sy - top_offset - ghost_h - 14.0).clamp(4.0, max_gy)
+            } else {
+                below_gy.clamp(4.0, max_gy)
+            };
             let mut ghost = div()
                 .absolute()
                 .left(px(gx.round()))
