@@ -6,10 +6,12 @@ use ui::{
     Bounds, FontFallbacks, FontStyle, FontWeight, Hsla, LineText, Pixels, RenderImage, ShapedLine,
     Size, TextRun, WindowTextSystem, point, px, size,
 };
-use unicode_bidi::BidiInfo;
 
 use crate::i18n::Key;
 
+#[cfg(test)]
+use super::cells::append_general_cells;
+pub(super) use super::cells::{GraphemeCell, append_fragment_cells, visual_ranges};
 use super::{
     DecorationKind, InlineDecoration, PAGE_PREFIX, ParagraphView, RichParagraphStyle, RichSpan,
     TextBiIndex, reference_trailing_inset, span_color,
@@ -29,242 +31,6 @@ pub(super) fn is_wide_cjk(ch: char) -> bool {
         '\u{2E80}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' | '\u{F900}'..='\u{FAFF}'
             | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}'
     )
-}
-
-/// Logical ends of a grapheme have decreasing x in an RTL run.
-#[derive(Debug, PartialEq)]
-pub(super) struct GraphemeCell {
-    pub(super) source: Range<u64>,
-    pub(super) leading: Pixels,
-    pub(super) trailing: Pixels,
-}
-
-pub(super) fn visual_ranges(cells: &[GraphemeCell], source: Range<u64>) -> Vec<Range<Pixels>> {
-    let first = cells.partition_point(|cell| cell.source.end <= source.start);
-    let mut ranges: Vec<_> = cells[first..]
-        .iter()
-        .take_while(|c| c.source.start < source.end)
-        .map(|c| c.leading.min(c.trailing)..c.leading.max(c.trailing))
-        .collect();
-    ranges.sort_by_key(|r| r.start);
-    let mut merged = Vec::<Range<Pixels>>::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut()
-            && range.start <= last.end
-        {
-            last.end = last.end.max(range.end);
-        } else {
-            merged.push(range);
-        }
-    }
-    merged
-}
-
-#[inline]
-fn push_ascii_cluster_cells(
-    start_byte: usize,
-    end_byte: usize,
-    start_x: Pixels,
-    end_x: Pixels,
-    out: &mut Vec<GraphemeCell>,
-) {
-    let count = end_byte - start_byte;
-    if count == 1 {
-        out.push(GraphemeCell {
-            source: start_byte as u64..end_byte as u64,
-            leading: start_x,
-            trailing: end_x,
-        });
-        return;
-    }
-    let mut leading = start_x;
-    for n in 0..count {
-        let trailing = if n + 1 == count {
-            end_x
-        } else {
-            start_x + (end_x - start_x) * ((n + 1) as f32 / count as f32)
-        };
-        let b = (start_byte + n) as u64;
-        out.push(GraphemeCell {
-            source: b..b + 1,
-            leading,
-            trailing,
-        });
-        leading = trailing;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_ascii_ltr_cells(
-    shaped: &ShapedLine,
-    bytes: &Range<usize>,
-    inset_start: Pixels,
-    left: Pixels,
-    right: Pixels,
-    out: &mut Vec<GraphemeCell>,
-) -> bool {
-    let base_len = out.len();
-    let origin = left + inset_start;
-    let mut cur: Option<(usize, Pixels)> = None;
-    let mut prev_byte = 0;
-    let mut prev_glyph_x = Pixels::ZERO;
-    for g in shaped.runs.iter().flat_map(|r| &r.glyphs) {
-        let byte = (bytes.start + g.index).min(bytes.end);
-        if byte >= bytes.end {
-            out.truncate(base_len);
-            return false;
-        }
-        let x = (origin + g.position.x).clamp(left, right);
-        if let Some((cur_byte, cur_x)) = cur {
-            if byte < prev_byte || x < prev_glyph_x {
-                out.truncate(base_len);
-                return false;
-            }
-            if byte == prev_byte {
-                continue;
-            }
-            push_ascii_cluster_cells(cur_byte, byte, cur_x, x, out);
-            cur = Some((byte, x));
-            prev_byte = byte;
-            prev_glyph_x = x;
-        } else {
-            cur = Some((bytes.start, left));
-            prev_byte = byte;
-            prev_glyph_x = x;
-        }
-    }
-    if let Some((cur_byte, cur_x)) = cur {
-        push_ascii_cluster_cells(cur_byte, bytes.end, cur_x, right, out);
-    } else if !bytes.is_empty() {
-        push_ascii_cluster_cells(bytes.start, bytes.end, left, right, out);
-    }
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn append_fragment_cells(
-    index: &TextBiIndex,
-    shaped: &ShapedLine,
-    bytes: &Range<usize>,
-    inset_start: Pixels,
-    is_chip: bool,
-    base_rtl: Option<bool>,
-    left: Pixels,
-    right: Pixels,
-    out: &mut Vec<GraphemeCell>,
-) {
-    if is_chip {
-        out.push(GraphemeCell {
-            source: index.utf8_to_utf16(bytes.start)..index.utf8_to_utf16(bytes.end),
-            leading: left,
-            trailing: right,
-        });
-        return;
-    }
-    if index.is_ascii()
-        && shaped.text.is_ascii()
-        && base_rtl != Some(true)
-        && shaped.runs.iter().all(|r| !r.is_rtl())
-        && append_ascii_ltr_cells(shaped, bytes, inset_start, left, right, out)
-    {
-        return;
-    }
-    append_general_cells(
-        index,
-        shaped,
-        bytes,
-        inset_start,
-        base_rtl,
-        left,
-        right,
-        out,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_general_cells(
-    index: &TextBiIndex,
-    shaped: &ShapedLine,
-    bytes: &Range<usize>,
-    inset_start: Pixels,
-    base_rtl: Option<bool>,
-    left: Pixels,
-    right: Pixels,
-    out: &mut Vec<GraphemeCell>,
-) {
-    let origin = left + inset_start;
-    let mut clusters: Vec<_> = shaped
-        .runs
-        .iter()
-        .flat_map(|r| &r.glyphs)
-        .map(|g| {
-            (
-                index
-                    .grapheme_at_or_before_byte(bytes.start + g.index)
-                    .max(bytes.start),
-                (origin + g.position.x).clamp(left, right),
-            )
-        })
-        .collect();
-    clusters.sort_by_key(|&(byte, x)| (byte, x));
-    clusters.dedup_by_key(|entry| entry.0);
-    if clusters.is_empty() {
-        clusters.push((bytes.start, left));
-    }
-    // First recover visual extents independent of the order in which the
-    // platform enumerates glyphs. Then walk those extents in logical order.
-    clusters.sort_by_key(|&(_, x)| x);
-    if let Some(first) = clusters.first_mut() {
-        first.1 = left;
-    }
-    let mut edges: Vec<_> = clusters
-        .iter()
-        .enumerate()
-        .map(|(i, &(byte, x))| {
-            (
-                byte,
-                x,
-                clusters.get(i + 1).map_or(right, |&(_, next)| next),
-            )
-        })
-        .collect();
-    edges.sort_by_key(|&(byte, _, _)| byte);
-    if let Some(first) = edges.first_mut() {
-        first.0 = bytes.start;
-    }
-    let para_level = base_rtl.map(|rtl| {
-        if rtl {
-            unicode_bidi::Level::rtl()
-        } else {
-            unicode_bidi::Level::ltr()
-        }
-    });
-    let levels = (!shaped.text.is_ascii()).then(|| BidiInfo::new(shaped.text.as_ref(), para_level));
-    for (i, &(byte, mut start_x, mut end_x)) in edges.iter().enumerate() {
-        let end = edges.get(i + 1).map_or(bytes.end, |c| c.0);
-        if levels
-            .as_ref()
-            .is_some_and(|b| b.levels[byte - bytes.start].is_rtl())
-        {
-            std::mem::swap(&mut start_x, &mut end_x);
-        }
-        let range = index.grapheme_range_for_bytes(byte, end);
-        let count = range.len();
-        let mut leading = start_x;
-        for (n, idx) in range.enumerate() {
-            let trailing = if n + 1 == count {
-                end_x
-            } else {
-                start_x + (end_x - start_x) * ((n + 1) as f32 / count as f32)
-            };
-            out.push(GraphemeCell {
-                source: index.grapheme_utf16(idx - 1)..index.grapheme_utf16(idx),
-                leading,
-                trailing,
-            });
-            leading = trailing;
-        }
-    }
 }
 
 pub(super) struct StyledFragment<'a> {
@@ -446,6 +212,22 @@ impl StyledFragment<'_> {
             }
         }
     }
+}
+
+fn sanitize_math_metrics(
+    width_pt: f32,
+    ascent_pt: f32,
+    descent_pt: f32,
+) -> Option<(Size<Pixels>, Pixels)> {
+    if !width_pt.is_finite() || !ascent_pt.is_finite() || !descent_pt.is_finite() || width_pt < 0.0
+    {
+        return None;
+    }
+    const MAX_MATH_PT: f32 = 16_384.0;
+    let w = width_pt.clamp(8.0, MAX_MATH_PT);
+    let h = (ascent_pt + descent_pt).clamp(12.0, MAX_MATH_PT);
+    let ascent = ascent_pt.clamp(0.0, MAX_MATH_PT);
+    Some((size(px(w), px(h)), px(ascent)))
 }
 
 pub(super) struct ParagraphShaper<'a> {
@@ -763,9 +545,8 @@ impl<'a> ParagraphShaper<'a> {
             };
             let math = match math_result {
                 Some(crate::block_flow::MathRenderResult::Ready(slot)) => {
-                    let h = (slot.ascent_pt + slot.descent_pt).max(12.0);
-                    let w = slot.width_pt.max(8.0);
-                    Some((slot.image, size(px(w), px(h)), px(slot.ascent_pt)))
+                    sanitize_math_metrics(slot.width_pt, slot.ascent_pt, slot.descent_pt)
+                        .map(|(sz, ascent)| (slot.image, sz, ascent))
                 }
                 _ => None,
             };
@@ -969,5 +750,135 @@ mod tests {
             );
             assert_eq!(fast_out, general_out, "{name}");
         }
+    }
+
+    #[test]
+    fn cells_guard_out_of_range_and_overflow_glyph_indices_and_empty_slices() {
+        let full = "שלום עולם";
+        let index = TextBiIndex::new(full);
+        let first_len = "שלום".len();
+        let bytes = 0..first_len;
+        let left = px(10.0);
+        let right = px(50.0);
+
+        for bad_index in [first_len, first_len + 2, usize::MAX / 2, usize::MAX] {
+            let shaped = make_shaped(&full[bytes.clone()], &[(0, 0.0), (bad_index, 38.0)], 40.0);
+            let mut out = Vec::new();
+            append_fragment_cells(
+                &index,
+                &shaped,
+                &bytes,
+                Pixels::ZERO,
+                false,
+                None,
+                left,
+                right,
+                &mut out,
+            );
+            assert_eq!(out.len(), 4, "bad_index={bad_index}");
+            assert_eq!(out.first().unwrap().source.start, 0);
+            assert_eq!(
+                out.last().unwrap().source.end,
+                index.utf8_to_utf16(first_len)
+            );
+        }
+
+        // Non-zero bytes.start with g.index = usize::MAX must not overflow or
+        // wrap in either ASCII fast path or general fallback, and valid glyphs
+        // must keep exact coordinates.
+        let ascii_full = "hello abcd";
+        let ascii_index = TextBiIndex::new(ascii_full);
+        let ascii_bytes = 6..10;
+        let ascii_shaped = make_shaped(
+            &ascii_full[ascii_bytes.clone()],
+            &[
+                (0, 0.0),
+                (1, 10.0),
+                (usize::MAX, 15.0),
+                (2, 20.0),
+                (3, 30.0),
+            ],
+            40.0,
+        );
+        let mut ascii_out = Vec::new();
+        append_fragment_cells(
+            &ascii_index,
+            &ascii_shaped,
+            &ascii_bytes,
+            Pixels::ZERO,
+            false,
+            None,
+            px(10.0),
+            px(50.0),
+            &mut ascii_out,
+        );
+        assert_eq!(
+            ascii_out,
+            vec![
+                GraphemeCell {
+                    source: 6..7,
+                    leading: px(10.0),
+                    trailing: px(20.0),
+                },
+                GraphemeCell {
+                    source: 7..8,
+                    leading: px(20.0),
+                    trailing: px(30.0),
+                },
+                GraphemeCell {
+                    source: 8..9,
+                    leading: px(30.0),
+                    trailing: px(40.0),
+                },
+                GraphemeCell {
+                    source: 9..10,
+                    leading: px(40.0),
+                    trailing: px(50.0),
+                },
+            ]
+        );
+
+        let empty_shaped = make_shaped("", &[], 0.0);
+        let mut empty_out = Vec::new();
+        append_general_cells(
+            &index,
+            &empty_shaped,
+            &(0..0),
+            Pixels::ZERO,
+            None,
+            left,
+            left,
+            &mut empty_out,
+        );
+        assert!(empty_out.is_empty());
+    }
+
+    #[test]
+    fn sanitize_math_metrics_rejects_non_finite_and_keeps_valid_superscript_descent() {
+        let rejected = [
+            (f32::NAN, 10.0, 2.0),
+            (f32::INFINITY, 10.0, 2.0),
+            (10.0, f32::NAN, 2.0),
+            (10.0, f32::INFINITY, 2.0),
+            (10.0, f32::NEG_INFINITY, 2.0),
+            (10.0, 10.0, f32::NAN),
+            (10.0, 10.0, f32::INFINITY),
+            (-1.0, 10.0, 2.0),
+        ];
+        for (w, a, d) in rejected {
+            assert!(
+                sanitize_math_metrics(w, a, d).is_none(),
+                "expected None for ({w}, {a}, {d})"
+            );
+        }
+
+        let (sz, ascent) = sanitize_math_metrics(14.0, 13.0, -1.0).expect("valid superscript");
+        assert!(f32::from(sz.width).is_finite() && f32::from(sz.height).is_finite());
+        assert!(f32::from(ascent).is_finite());
+        assert_eq!(sz.width, px(14.0));
+        assert_eq!(sz.height, px(12.0));
+        assert_eq!(ascent, px(13.0));
+        // Paint top uses baseline_y - ascent, so ascent 13 keeps top at 3 on a 16px baseline.
+        assert_eq!(px(16.0) - ascent, px(3.0));
     }
 }

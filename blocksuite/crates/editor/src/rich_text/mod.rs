@@ -1,5 +1,6 @@
 //! Shaped paragraph geometry in document UTF-16 coordinates.
 mod bi_index;
+mod cells;
 mod layout;
 pub(crate) mod mention;
 mod paint;

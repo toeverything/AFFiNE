@@ -1180,10 +1180,11 @@ mod tests {
 
     #[test]
     fn text_selection_rects_match_measured_page_and_edgeless_boxes_bit_for_bit() {
-        // The two shapes where the measured boxes differ from a plausible shortcut: a layout
-        // with more source units than the plain text, and a box with a negative width.
+        // Check two key cases: an embed layout with extra source units, and
+        // non-negative right-to-left code selection boxes.
         let mut embeds = 0;
         let mut negative_widths = 0;
+        let mut rtl_code_positive_widths = 0;
         with_view(|app, window| {
             app.update(|cx| {
                 window
@@ -1246,6 +1247,12 @@ mod tests {
                                     if mark_empty {
                                         negative_widths +=
                                             rects.iter().filter(|rect| rect.w < 0.0).count();
+                                        if anchor.block_id == "code-rtl"
+                                            && focus.block_id == "code-rtl"
+                                        {
+                                            rtl_code_positive_widths +=
+                                                rects.iter().filter(|rect| rect.w > 0.0).count();
+                                        }
                                     }
                                 }
                                 compared += 1;
@@ -1257,9 +1264,13 @@ mod tests {
             });
         });
         assert_eq!(embeds, 1, "the page with the embed paragraph was compared");
+        assert_eq!(
+            negative_widths, 0,
+            "no Page selection box should have a negative width"
+        );
         assert!(
-            negative_widths > 0,
-            "no Page box of right-to-left code kept a negative width"
+            rtl_code_positive_widths > 0,
+            "right-to-left code selections must produce positive-width Page boxes"
         );
     }
 

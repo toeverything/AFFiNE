@@ -90,29 +90,51 @@ pub(super) struct InlinePiece {
     pub(super) source_len: usize,
 }
 
+#[inline]
+fn is_pure_ltr(shaped: &ShapedLine) -> bool {
+    shaped.runs.iter().all(|run| !run.is_rtl())
+}
+
 impl InlinePiece {
     fn source_end(&self) -> usize {
         self.source_start + self.source_len
     }
 
-    /// X of a UTF-16 offset inside this piece, relative to the inline box.
-    fn x_at(&self, source_offset: usize) -> f32 {
-        if source_offset <= self.source_start {
-            return self.x;
-        }
-        if source_offset >= self.source_end() {
-            return self.x + self.visible_width;
+    fn utf16_to_byte(&self, rel_utf16: usize) -> usize {
+        if rel_utf16 == 0 {
+            return 0;
         }
         let mut units = 0;
-        let mut byte = self.shaped.text.len();
         for (index, ch) in self.shaped.text.char_indices() {
-            if units >= source_offset - self.source_start {
-                byte = index;
-                break;
+            if units >= rel_utf16 {
+                return index;
             }
             units += ch.len_utf16();
         }
-        self.x + f32::from(self.shaped.x_for_index(byte))
+        self.shaped.text.len()
+    }
+
+    /// X of a UTF-16 offset inside this piece, relative to the inline box.
+    fn x_at(&self, source_offset: usize) -> f32 {
+        if is_pure_ltr(&self.shaped) {
+            if source_offset <= self.source_start {
+                return self.x;
+            }
+            if source_offset >= self.source_end() {
+                return self.x + self.visible_width;
+            }
+            let byte = self.utf16_to_byte(source_offset - self.source_start);
+            return self.x + f32::from(self.shaped.x_for_index(byte));
+        }
+        let byte = if source_offset <= self.source_start {
+            0
+        } else if source_offset >= self.source_end() {
+            self.shaped.text.len()
+        } else {
+            self.utf16_to_byte(source_offset - self.source_start)
+        };
+        let shaped_w = f32::from(self.shaped.width());
+        self.x + f32::from(self.shaped.x_for_index(byte)).clamp(0.0, shaped_w)
     }
 }
 
@@ -255,20 +277,55 @@ impl InlineLayout {
         if end <= start {
             return spans;
         }
+        let mut has_non_ltr = false;
         for piece in &self.pieces {
             if piece.source_end() <= start || piece.source_start >= end {
                 continue;
             }
-            let x0 = piece.x_at(start.max(piece.source_start));
-            let x1 = if end >= piece.source_end() {
-                piece.x + f32::from(piece.shaped.width())
-            } else {
-                piece.x_at(end)
-            };
-            match spans.last_mut() {
-                Some((line, _, right)) if *line == piece.line => *right = right.max(x1),
-                _ => spans.push((piece.line, x0, x1)),
+            if is_pure_ltr(&piece.shaped) {
+                let x0 = piece.x_at(start.max(piece.source_start));
+                let x1 = if end >= piece.source_end() {
+                    piece.x + f32::from(piece.shaped.width())
+                } else {
+                    piece.x_at(end)
+                };
+                match spans.last_mut() {
+                    Some((line, _, right)) if *line == piece.line && !has_non_ltr => {
+                        *right = right.max(x1);
+                    }
+                    _ => spans.push((piece.line, x0.min(x1), x0.max(x1))),
+                }
+                continue;
             }
+            has_non_ltr = true;
+            let sel_start = start.max(piece.source_start);
+            let sel_end = end.min(piece.source_end());
+            let byte_start = piece.utf16_to_byte(sel_start - piece.source_start);
+            let byte_end = piece.utf16_to_byte(sel_end - piece.source_start);
+            if byte_start >= byte_end {
+                continue;
+            }
+            for rect in piece.shaped.selection_rects_for_range(byte_start..byte_end) {
+                let a = piece.x + f32::from(rect.origin.x);
+                let b = piece.x + f32::from(rect.origin.x + rect.size.width);
+                let (lo, hi) = (a.min(b), a.max(b));
+                if hi > lo {
+                    spans.push((piece.line, lo, hi));
+                }
+            }
+        }
+        if has_non_ltr && spans.len() > 1 {
+            spans.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            let mut merged: Vec<(usize, f32, f32)> = Vec::with_capacity(spans.len());
+            for (line, lo, hi) in spans {
+                match merged.last_mut() {
+                    Some((prev_line, _, prev_hi)) if *prev_line == line && lo <= *prev_hi + 0.5 => {
+                        *prev_hi = prev_hi.max(hi);
+                    }
+                    _ => merged.push((line, lo, hi)),
+                }
+            }
+            return merged;
         }
         spans
     }
@@ -709,5 +766,95 @@ mod tests {
         );
         let ready = image();
         assert_eq!(ready.fingerprint(), ready.clone().fingerprint());
+    }
+
+    #[test]
+    fn rtl_and_bidi_x_at_and_selection_spans_are_ordered_and_disjoint() {
+        use ui::{AppContext, Application, HeadlessPlatform, WindowOptions, hsla};
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("register fonts");
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let style = InlineStyle::new("Inter", 14.0, 400.0, hsla(0.0, 0.0, 0.1, 1.0));
+
+                // Pure LTR control group: caret increases monotonically and selection is one span.
+                let ltr = layout_inline(
+                    "hello world",
+                    &style,
+                    200.0,
+                    20.0,
+                    InlineBaseline::Of(&style),
+                    InlineAlign::Left,
+                    window,
+                );
+                let (ltr_start, _) = ltr.caret(0);
+                let (ltr_end, _) = ltr.caret(11);
+                assert!(ltr_start < ltr_end, "LTR caret should move left to right");
+                let ltr_spans = ltr.selection_spans(1, 5);
+                assert_eq!(ltr_spans.len(), 1);
+                assert!(ltr_spans[0].1 < ltr_spans[0].2);
+
+                // Pure RTL: offset 0 sits on the visual right edge, end sits on the visual left.
+                let rtl = layout_inline(
+                    "שלום",
+                    &style,
+                    200.0,
+                    20.0,
+                    InlineBaseline::Of(&style),
+                    InlineAlign::Left,
+                    window,
+                );
+                let (rtl_0, _) = rtl.caret(0);
+                let (rtl_1, _) = rtl.caret(1);
+                let (rtl_4, _) = rtl.caret(4);
+                assert!(
+                    rtl_0 > rtl_1 && rtl_1 > rtl_4,
+                    "RTL caret should move right to left: 0={rtl_0}, 1={rtl_1}, 4={rtl_4}"
+                );
+
+                // Selecting 1..4 on "שלום" highlights only the left three characters, not char 0.
+                let rtl_sel = rtl.selection_spans(1, 4);
+                assert_eq!(rtl_sel.len(), 1);
+                assert!(rtl_sel[0].1 < rtl_sel[0].2);
+                assert!(
+                    rtl_sel[0].2 <= rtl_1 + 0.5 && rtl_sel[0].2 < rtl_0 - 0.5,
+                    "selection 1..4 must exclude char 0: sel={rtl_sel:?}, rtl_1={rtl_1}, rtl_0={rtl_0}"
+                );
+
+                // Mixed bidi "abc שלום def" selecting 2..6 produces two disjoint positive spans.
+                let bidi = layout_inline(
+                    "abc שלום def",
+                    &style,
+                    300.0,
+                    20.0,
+                    InlineBaseline::Of(&style),
+                    InlineAlign::Left,
+                    window,
+                );
+                let bidi_sel = bidi.selection_spans(2, 6);
+                assert!(
+                    bidi_sel.len() >= 2,
+                    "mixed bidi selection 2..6 should be disjoint: {bidi_sel:?}"
+                );
+                for &(_, x0, x1) in &bidi_sel {
+                    assert!(x0 < x1, "each bidi span must satisfy x0 < x1: ({x0}, {x1})");
+                }
+                for pair in bidi_sel.windows(2) {
+                    assert!(
+                        pair[0].2 < pair[1].1,
+                        "disjoint bidi spans must not overlap: {bidi_sel:?}"
+                    );
+                }
+            })
+            .expect("run in window");
+        });
     }
 }
