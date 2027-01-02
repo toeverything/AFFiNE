@@ -1,6 +1,7 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
-    sync::Arc,
+    collections::{BTreeSet, HashSet, hash_map::RandomState},
+    hash::BuildHasher,
+    sync::{Arc, OnceLock},
 };
 
 use y_octo::{Any, SessionReadValue, TypeTarget};
@@ -8,15 +9,28 @@ use y_octo::{Any, SessionReadValue, TypeTarget};
 use crate::{DocError, DocResult, read::SnapshotReadCache};
 
 pub(super) use super::topology_graph::TxChildGraph;
-use super::{
-    ChildGraph, PageDocSession, block_target, children_target,
-    topology_graph::{Node, wire_parent_children},
-};
+use super::{ChildGraph, PageDocSession, block_target, children_target};
 #[cfg(test)]
 use super::{blocks::CHILD_SCANS, child_values};
 
 /// The most dirty blocks that a graph from the snapshot cache reads from the document.
 const MAX_PARTIAL_DIRTY_BLOCKS: usize = 64;
+pub(super) const MIN_TABLE_CAP: usize = 16;
+
+#[inline]
+pub(super) fn hash_id(id: &str) -> u64 {
+    static HASH_STATE: OnceLock<RandomState> = OnceLock::new();
+    HASH_STATE.get_or_init(RandomState::new).hash_one(id)
+}
+
+pub(super) fn table_cap_for(expected: usize) -> usize {
+    if expected == 0 {
+        return 0;
+    }
+    (expected.saturating_mul(4) / 3 + 1)
+        .next_power_of_two()
+        .max(MIN_TABLE_CAP)
+}
 
 impl PageDocSession {
     pub(super) fn unique_children_with_dups(
@@ -117,7 +131,7 @@ impl PageDocSession {
             self.session.array_remove(&target, slot, 1)?;
         }
         self.update_tx_child_graph(|g| {
-            g.dup_parents.remove(parent_id);
+            g.clear_dup_parent(parent_id);
             true
         });
         Ok(())
@@ -125,7 +139,7 @@ impl PageDocSession {
 
     pub(super) fn child_graph_with_dups(&self) -> DocResult<(ChildGraph, BTreeSet<String>)> {
         let graph = self.build_child_graph(false)?;
-        let dup_parents = graph.dup_parents.clone();
+        let dup_parents = graph.dup_parents_set();
         Ok((graph.into_child_graph(), dup_parents))
     }
 
@@ -145,9 +159,8 @@ impl PageDocSession {
         }
 
         let blocks = self.session.read_map(&self.blocks_target)?;
-        let block_count = blocks.len();
-        let mut nodes = HashMap::with_capacity(block_count);
-        let mut non_empty: Vec<(Arc<str>, Vec<SessionReadValue>)> = Vec::new();
+        let mut graph = TxChildGraph::with_capacity(blocks.len(), indexed);
+        let mut non_empty: Vec<(u32, Vec<SessionReadValue>)> = Vec::new();
         for (id, value) in blocks {
             let target = match value {
                 SessionReadValue::Map(block) => TypeTarget::Identity(block),
@@ -155,41 +168,28 @@ impl PageDocSession {
             };
             let raw = self.raw_children_at(&id, target)?;
             let id_arc: Arc<str> = Arc::from(id.as_str());
+            let slot = graph.insert_present_block(id_arc);
             if !raw.is_empty() {
-                non_empty.push((Arc::clone(&id_arc), raw));
+                non_empty.push((slot, raw));
             }
-            nodes.insert(Arc::clone(&id_arc), Node::new(id_arc, None, true, false));
         }
-        let mut dup_parents = BTreeSet::new();
-        let mut has_multi_parent = false;
-        let mut irregular_any = false;
-        for (idx, (parent_arc, raw)) in non_empty.into_iter().enumerate() {
+        let mut seen_gen = vec![0u32; graph.block_count()];
+        for (idx, (parent_slot, raw)) in non_empty.into_iter().enumerate() {
             let iter = raw.iter().map(|v| match v {
                 SessionReadValue::Any(Any::String(s)) => Some(s.as_str()),
                 _ => None,
             });
-            let (unique, had_dups, irregular) = wire_parent_children::<true>(
-                &mut nodes,
-                &parent_arc,
+            let (unique, _had_dups, irregular) = graph.wire_parent_children::<true>(
+                parent_slot,
                 iter,
-                indexed,
                 true,
+                &mut seen_gen,
                 idx as u32 + 1,
             );
-            has_multi_parent |= !unique;
-            irregular_any |= irregular;
-            if had_dups {
-                dup_parents.insert(parent_arc.as_ref().to_owned());
-            }
+            graph.has_multi_parent |= !unique;
+            graph.irregular |= irregular;
         }
-        Ok(TxChildGraph {
-            nodes,
-            block_count,
-            dup_parents,
-            indexed,
-            has_multi_parent,
-            irregular: irregular_any,
-        })
+        Ok(graph)
     }
 
     /// The graph from the cached blocks and a scan of each dirty block. `None` when the full
@@ -202,20 +202,20 @@ impl PageDocSession {
         else {
             return Ok(None);
         };
-        let mut nodes = HashMap::with_capacity(leaves.len() + dirty_blocks.len());
-        let mut non_empty_leaves: Vec<(Arc<str>, &[String])> = Vec::new();
+        let mut graph = TxChildGraph::with_capacity(leaves.len() + dirty_blocks.len(), true);
+        let mut non_empty_leaves: Vec<(u32, &[String])> = Vec::new();
         for (id, leaf) in leaves {
             if leaf.irregular_children() {
                 return Ok(None);
             }
             let id_arc: Arc<str> = Arc::from(id.as_str());
+            let slot = graph.insert_present_block(id_arc);
             let children = leaf.children();
             if !children.is_empty() {
-                non_empty_leaves.push((Arc::clone(&id_arc), children));
+                non_empty_leaves.push((slot, children));
             }
-            nodes.insert(Arc::clone(&id_arc), Node::new(id_arc, None, true, false));
         }
-        let mut non_empty_dirty: Vec<(Arc<str>, Vec<String>)> = Vec::new();
+        let mut non_empty_dirty: Vec<(u32, Vec<String>)> = Vec::new();
         for id in dirty_blocks {
             if leaves.contains_key(id) {
                 return Ok(None);
@@ -231,40 +231,37 @@ impl PageDocSession {
                 return Ok(None);
             }
             let id_arc: Arc<str> = Arc::from(id.as_str());
+            let slot = graph.insert_present_block(id_arc);
             if !children.is_empty() {
-                non_empty_dirty.push((Arc::clone(&id_arc), children));
+                non_empty_dirty.push((slot, children));
             }
-            nodes.insert(Arc::clone(&id_arc), Node::new(id_arc, None, true, false));
         }
-        let block_count = nodes.len();
-        let wire = |nodes: &mut HashMap<Arc<str>, Node>, p: &Arc<str>, c: &[String]| {
-            wire_parent_children::<false>(
-                nodes,
-                p,
-                c.iter().map(|s| Some(s.as_str())),
-                true,
-                false,
-                0,
-            )
-            .0
-        };
-        let wired = non_empty_leaves
-            .into_iter()
-            .all(|(p, c)| wire(&mut nodes, &p, c))
-            && non_empty_dirty
-                .into_iter()
-                .all(|(p, c)| wire(&mut nodes, &p, &c));
+        let mut no_seen = Vec::new();
+        let wired = non_empty_leaves.into_iter().all(|(p, c)| {
+            graph
+                .wire_parent_children::<false>(
+                    p,
+                    c.iter().map(|s| Some(s.as_str())),
+                    false,
+                    &mut no_seen,
+                    0,
+                )
+                .0
+        }) && non_empty_dirty.into_iter().all(|(p, c)| {
+            graph
+                .wire_parent_children::<false>(
+                    p,
+                    c.iter().map(|s| Some(s.as_str())),
+                    false,
+                    &mut no_seen,
+                    0,
+                )
+                .0
+        });
         if !wired {
             return Ok(None);
         }
-        Ok(Some(TxChildGraph {
-            nodes,
-            block_count,
-            dup_parents: BTreeSet::new(),
-            indexed: true,
-            has_multi_parent: false,
-            irregular: false,
-        }))
+        Ok(Some(graph))
     }
 
     /// Run `f` on the child graph. Inside a top-level compound edit, `keep` builds the graph
@@ -350,16 +347,6 @@ mod tests {
 
     use super::*;
     use crate::schema::{BlockSpec, ListType, ParagraphType};
-
-    impl PartialEq for Node {
-        fn eq(&self, other: &Self) -> bool {
-            self.id == other.id
-                && self.parent == other.parent
-                && self.children == other.children
-                && self.present == other.present
-                && self.referenced == other.referenced
-        }
-    }
 
     #[derive(Clone, Debug)]
     enum Op {
@@ -469,7 +456,7 @@ mod tests {
                 assert!(!graph.has_multi_parent);
                 assert_eq!(graph.indexed, indexed);
                 if !indexed {
-                    assert!(graph.nodes.values().all(|n| !n.referenced));
+                    assert!(graph.live_slots_iter().all(|n| !n.is_referenced()));
                 }
             }
         }
@@ -513,10 +500,11 @@ mod tests {
         assert!(!graph.is_descendant("unrelated", "z"));
         assert!(graph.is_referenced("missing"));
         assert_eq!(graph.children("missing"), None);
-        assert!(Arc::ptr_eq(
-            graph.nodes["z"].parent.as_ref().unwrap(),
-            graph.nodes["missing"].parent.as_ref().unwrap()
-        ));
+        assert_eq!(
+            graph.parent_slot_index("z"),
+            graph.parent_slot_index("missing")
+        );
+        assert!(graph.parent_slot_index("z").is_some());
 
         page.inner_mut()
             .array_insert(&children_target("z"), 0, child_values(&["missing"]))?;
@@ -527,8 +515,8 @@ mod tests {
             assert!(!graph.is_descendant("unrelated", "z"));
             assert_eq!(graph.has_multi_parent, indexed);
             if indexed {
-                assert!(graph.nodes["missing"].referenced);
-                assert_eq!(graph.nodes["missing"].parent, None);
+                assert!(graph.is_referenced("missing"));
+                assert_eq!(graph.parent_slot_index("missing"), None);
             }
         }
         Ok(())
@@ -1151,34 +1139,28 @@ mod tests {
     }
 
     fn assert_interned_arc_sharing(graph: &TxChildGraph, label: &str) {
-        for (parent_key, parent_node) in &graph.nodes {
-            assert!(
-                Arc::ptr_eq(parent_key, &parent_node.id),
-                "{label}: node {parent_key} key does not share node.id Arc"
-            );
-            for child in parent_node.children_slice() {
-                if let Some((node_key, child_node)) = graph.nodes.get_key_value(child.as_ref()) {
-                    assert!(
-                        Arc::ptr_eq(child, node_key),
-                        "{label}: child {child} in {parent_key} does not share graph key Arc"
-                    );
+        for parent_node in graph.live_slots_iter() {
+            for child in graph.slot_children_of(&parent_node.id) {
+                if let Some(child_node) = graph.slot_by_id(child.as_ref()) {
                     assert!(
                         Arc::ptr_eq(child, &child_node.id),
-                        "{label}: child {child} in {parent_key} does not share node.id Arc"
+                        "{label}: child {child} in {} does not share node.id Arc",
+                        parent_node.id
                     );
                     if graph.indexed {
-                        assert!(child_node.referenced);
-                        if let Some(parent_val) = child_node.parent.as_ref() {
+                        assert!(child_node.is_referenced());
+                        if let Some(parent_idx) = graph.parent_slot_index(child.as_ref()) {
                             assert!(
-                                Arc::ptr_eq(parent_val, parent_key),
-                                "{label}: parent_of[{child}] does not share parent {parent_key} Arc"
+                                Arc::ptr_eq(&graph.slot_by_index(parent_idx).id, &parent_node.id),
+                                "{label}: parent_of[{child}] does not share parent {} Arc",
+                                parent_node.id
                             );
                         }
                     }
                 } else {
                     assert!(
                         !graph.indexed,
-                        "{label}: indexed child {child} missing from nodes"
+                        "{label}: indexed child {child} missing from slots"
                     );
                 }
             }
@@ -1242,6 +1224,174 @@ mod tests {
         assert_interned_arc_sharing(&graph, "after-replace-block");
         assert!(graph.remove_contiguous_leaves("b2-repl", 0, &["fresh".to_owned()]));
         assert_interned_arc_sharing(&graph, "after-remove-contiguous-leaves");
+        Ok(())
+    }
+
+    #[test]
+    fn tombstone_compaction_and_same_id_reinsert_clear_stale_links() -> DocResult {
+        let page = seed(32);
+        let mut graph = page.build_child_graph(true)?;
+        let initial_blocks = graph.block_count();
+        let initial_cap = graph.table_len();
+
+        // Remove one leaf and reinsert the same ID under a different parent: reuses tombstone
+        // and clears stale parent/child links.
+        let note_children: Vec<String> = graph
+            .children("note")
+            .unwrap()
+            .iter()
+            .map(|id| id.as_ref().to_owned())
+            .collect();
+        let target = note_children[0].clone();
+        let other = note_children[1].clone();
+        let removed = graph.removed_subtree("note", 0, &target);
+        let removed_count = removed.len();
+        assert!(graph.remove_subtree("note", 0, &removed));
+        assert_eq!(graph.block_count(), initial_blocks - removed_count);
+        assert!(graph.children(&target).is_none());
+        assert!(graph.parent_slot(&target).is_err());
+
+        assert!(graph.add_block(&target, Some(&other), Some(0)));
+        assert_eq!(graph.block_count(), initial_blocks - removed_count + 1);
+        assert_eq!(graph.parent_slot(&target)?, (other.as_str(), 0));
+        assert_eq!(graph.children(&target), Some(&[][..]));
+
+        // Delete > table_len / 4 blocks to trigger automatic tombstone compaction.
+        let delete_goal = initial_cap / 4 + 2;
+        let mut deleted = 0usize;
+        while deleted < delete_goal {
+            let Some(first) = graph.children("note").and_then(|c| c.first()).cloned() else {
+                break;
+            };
+            let sub = graph.removed_subtree("note", 0, &first);
+            assert!(graph.remove_subtree("note", 0, &sub));
+            deleted += sub.len();
+            assert!(graph.tombstones() <= graph.table_len() / 4);
+        }
+        assert!(deleted >= delete_goal);
+
+        // Reinsert a deleted ID after compaction and verify clean state.
+        assert!(graph.add_block("reborn", Some("root"), None));
+        assert_eq!(graph.parent_slot("reborn")?.0, "root");
+        let reborn_slot = graph.parent_slot("reborn")?.1 as usize;
+        assert!(graph.remove_contiguous_leaves("root", reborn_slot, &["reborn".to_owned()]));
+        assert!(graph.add_block("reborn", Some("note"), Some(0)));
+        assert_eq!(graph.parent_slot("reborn")?, ("note", 0));
+        Ok(())
+    }
+
+    #[test]
+    fn multi_parent_fallback_orders_by_parent_id_not_slot_index() -> DocResult {
+        // Insert parents in reverse lexicographic order so "p-z" gets a smaller u32 slot index
+        // than "p-a". Fallback parent_slot must still pick "p-a" by parent ID order.
+        let mut graph = TxChildGraph::with_capacity(8, true);
+        let pz = graph.insert_present_block(Arc::from("p-z"));
+        let pm = graph.insert_present_block(Arc::from("p-m"));
+        let pa = graph.insert_present_block(Arc::from("p-a"));
+        let _shared = graph.insert_present_block(Arc::from("shared"));
+        assert!(pz < pa);
+
+        let mut seen = vec![0u32; graph.block_count()];
+        let (u1, _, _) = graph.wire_parent_children::<true>(
+            pz,
+            [Some("shared")].into_iter(),
+            true,
+            &mut seen,
+            1,
+        );
+        let (u2, _, _) = graph.wire_parent_children::<true>(
+            pm,
+            [Some("other"), Some("shared")].into_iter(),
+            true,
+            &mut seen,
+            2,
+        );
+        let (u3, _, _) = graph.wire_parent_children::<true>(
+            pa,
+            [Some("first"), Some("shared")].into_iter(),
+            true,
+            &mut seen,
+            3,
+        );
+        assert!(u1 && !u2 && !u3);
+        graph.has_multi_parent = true;
+
+        assert_eq!(graph.parent_slot("shared")?, ("p-a", 1));
+        assert_eq!(graph.parent_slot_index("shared"), None);
+
+        // Removing "p-a" falls back to "p-m" (still lexicographically before "p-z").
+        let mut rm = BTreeSet::new();
+        rm.insert("p-a".to_owned());
+        assert!(graph.remove_subtree("p-a", 1, &rm));
+        assert_eq!(graph.parent_slot("shared")?, ("p-m", 1));
+        Ok(())
+    }
+
+    #[test]
+    fn dup_count_tracks_duplicate_parent_flag_idempotently() -> DocResult {
+        let mut page = seed(4);
+        page.inner_mut()
+            .array_push(&children_target("b0"), child_values(&["b1", "b1", "b1"]))?;
+        let mut graph = page.build_child_graph(true)?;
+        assert!(graph.had_dups("b0"));
+        assert_eq!(graph.dup_count(), 1);
+        assert!(!graph.is_clean_single_parent());
+
+        // Marking the same parent twice must not double-count.
+        let b0_slot = graph.get_slot("b0").unwrap();
+        graph.mark_dup_parent(b0_slot);
+        assert_eq!(graph.dup_count(), 1);
+
+        // Clearing via add_block with explicit index decrements to 0 and stays 0 on repeat clears.
+        assert!(graph.add_block("fresh", Some("b0"), Some(0)));
+        assert!(!graph.had_dups("b0"));
+        assert_eq!(graph.dup_count(), 0);
+        graph.clear_dup_parent("b0");
+        assert_eq!(graph.dup_count(), 0);
+
+        // Re-marking and deleting the parent block itself decrements dup_count cleanly.
+        graph.mark_dup_parent(b0_slot);
+        assert_eq!(graph.dup_count(), 1);
+        let b0_pos = graph.parent_slot("b0")?.1 as usize;
+        let removed = graph.removed_subtree("note", b0_pos, "b0");
+        assert!(graph.remove_subtree("note", b0_pos, &removed));
+        assert_eq!(graph.dup_count(), 0);
+        assert!(!graph.had_dups("b0"));
+        Ok(())
+    }
+
+    #[test]
+    fn open_addressing_handles_heavy_collisions_and_resizing() -> DocResult {
+        let mut graph = TxChildGraph::with_capacity(0, true);
+        assert!(graph.add_block("root", None, None));
+        assert!(graph.add_block("", Some("root"), None));
+        for i in 0..256usize {
+            let id = format!("block-{i:04}");
+            assert!(graph.add_block(&id, Some("root"), None));
+        }
+        assert_eq!(graph.block_count(), 258);
+        assert_eq!(graph.parent_slot("")?, ("root", 0));
+        for i in 0..256usize {
+            let id = format!("block-{i:04}");
+            assert_eq!(graph.parent_slot(&id)?, ("root", (i + 1) as u64));
+        }
+
+        // Churn: delete and reinsert in waves to exercise tombstones, reuse, and compaction.
+        for wave in 0..4usize {
+            for i in (0..128usize).rev() {
+                let id = format!("block-{i:04}");
+                let slot = graph.child_slot("root", &id)? as usize;
+                assert!(graph.remove_contiguous_leaves("root", slot, &[id]));
+                assert!(graph.tombstones() <= graph.table_len() / 4);
+            }
+            assert_eq!(graph.block_count(), 130);
+            for i in 0..128usize {
+                let id = format!("block-{i:04}");
+                assert!(graph.add_block(&id, Some("root"), None), "wave {wave}");
+            }
+            assert_eq!(graph.block_count(), 258);
+        }
+        assert_eq!(graph.parent_slot("block-0127")?.0, "root");
         Ok(())
     }
 }
