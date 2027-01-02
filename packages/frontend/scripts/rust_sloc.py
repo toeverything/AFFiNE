@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 LEXEME = re.compile(
     r'//[^\n]*|/\*|(?<!\w)(?:br|cr|r)(?P<hashes>\#*)"'
@@ -261,6 +261,8 @@ def find_item_end(code: str, pos: int) -> int:
 
 def find_inline_test_spans(src: str) -> list[tuple[int, int]]:
     """Return character spans `(start, end)` of inline `#[cfg(test)]` and `#[cfg(all(..., test, ...))]` items."""
+    if "test" not in src or not CFG_ATTR_START.search(src):
+        return []
     code = rust_code(src)
     spans: list[tuple[int, int]] = []
     pos = 0
@@ -319,6 +321,11 @@ def strip_cfg_test_mods(src: str) -> str:
     )
 
 
+def count_non_test_lines(src: str) -> int:
+    """Count non-test lines (excluding lines completely covered by inline `#[cfg(test)]` items)."""
+    return sum(1 for line in strip_cfg_test_mods(src).splitlines() if line != "<TEST>")
+
+
 def count_sloc(src: str) -> int:
     """Count non-blank, non-comment Rust lines."""
     clean = strip_comments_keep_strings(src)
@@ -329,8 +336,13 @@ def parse_mod_edges(
     src_path: Path,
     src: str,
     exists_fn: Callable[[Path], bool] | None = None,
+    *,
+    cfg_predicate: Callable[[str], bool] = is_non_shipping_mod_cfg,
+    is_crate_root: bool = False,
 ) -> list[tuple[Path, bool]]:
     """Return `(target_path, is_shipping)` edges for `mod foo;` declarations in `src`."""
+    if not MOD_DECL_HEAD.search(src):
+        return []
     if exists_fn is None:
         exists_fn = Path.exists
     code = rust_code(src, preserve_strings=('"harness"',))
@@ -347,7 +359,7 @@ def parse_mod_edges(
             for cm in CFG_ATTR_START.finditer(sub):
                 op = cm.end() - 1
                 cp = matching_delimiter(sub, op, "(", ")")
-                if is_non_shipping_mod_cfg(sub[op + 1 : cp]):
+                if cfg_predicate(sub[op + 1 : cp]):
                     return True
         return False
 
@@ -391,15 +403,19 @@ def parse_mod_edges(
                 if path_override is not None:
                     targets = [(src_path.parent / path_override).resolve()]
                 else:
-                    base_dir = (
-                        src_path.parent
+                    base_dirs = (
+                        [src_path.parent]
                         if src_path.name in ("lib.rs", "main.rs", "mod.rs")
-                        else src_path.parent / src_path.stem
+                        else (
+                            [src_path.parent, src_path.parent / src_path.stem]
+                            if is_crate_root
+                            else [src_path.parent / src_path.stem]
+                        )
                     )
-                    targets = [
-                        (base_dir / f"{mod_name}.rs").resolve(),
-                        (base_dir / mod_name / "mod.rs").resolve(),
-                    ]
+                    targets = []
+                    for base_dir in base_dirs:
+                        targets.append((base_dir / f"{mod_name}.rs").resolve())
+                        targets.append((base_dir / mod_name / "mod.rs").resolve())
                 for target in targets:
                     if exists_fn(target):
                         edges.append((target, not non_ship))
@@ -442,15 +458,25 @@ def find_excluded_module_files(
     files: list[Path],
     read_fn: Callable[[Path], str],
     exists_fn: Callable[[Path], bool] | None = None,
+    *,
+    cfg_predicate: Callable[[str], bool] = is_non_shipping_mod_cfg,
+    shipping_roots: Iterable[Path] | None = None,
 ) -> set[Path]:
-    """Return files only declared via non-shipping (`test`/`harness`) `mod` edges, recursively."""
+    """Return files only declared via excluded `mod` edges (default: `test`/`harness`), recursively."""
     resolved_files = [p.resolve() for p in files]
     file_set = set(resolved_files)
+    protected_roots = {Path(p).resolve() for p in shipping_roots} if shipping_roots else set()
     if exists_fn is None:
         exists_fn = lambda p: p in file_set
     incoming: dict[Path, list[tuple[Path, bool]]] = {p: [] for p in resolved_files}
     for p in resolved_files:
-        for target, is_shipping in parse_mod_edges(p, read_fn(p), exists_fn=exists_fn):
+        for target, is_shipping in parse_mod_edges(
+            p,
+            read_fn(p),
+            exists_fn=exists_fn,
+            cfg_predicate=cfg_predicate,
+            is_crate_root=(p in protected_roots),
+        ):
             if target in incoming:
                 incoming[target].append((p, is_shipping))
 
@@ -459,7 +485,7 @@ def find_excluded_module_files(
     while changed:
         changed = False
         for p in resolved_files:
-            if p in excluded:
+            if p in excluded or p in protected_roots:
                 continue
             edges = incoming[p]
             if not edges:
@@ -471,6 +497,148 @@ def find_excluded_module_files(
                 excluded.add(p)
                 changed = True
     return excluded
+
+
+def find_test_only_module_files(
+    files: list[Path],
+    read_fn: Callable[[Path], str],
+    exists_fn: Callable[[Path], bool] | None = None,
+    *,
+    shipping_roots: Iterable[Path] | None = None,
+) -> set[Path]:
+    """Return files only declared via `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` `mod` edges."""
+    return find_excluded_module_files(
+        files,
+        read_fn,
+        exists_fn=exists_fn,
+        cfg_predicate=is_inline_test_cfg,
+        shipping_roots=shipping_roots,
+    )
+
+
+IMPL_KW_RE = re.compile(r"\bimpl\b")
+TYPE_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _extract_outer_type_ident(type_expr: str) -> str | None:
+    """Extract the outer concrete type identifier from a Rust `Self` type expression."""
+    s = type_expr.strip()
+    if not s:
+        return None
+    # Strip leading generic/lifetime/ref prefixes (`&`, `&'a`, `mut`, `dyn`, `const`).
+    while True:
+        prev = s
+        s = re.sub(r"^(?:&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?|\*(?:const|mut)\s+)", "", s).strip()
+        if s == prev:
+            break
+    # Drop trailing generic arguments `<...>` at top level.
+    head = s.split("<", 1)[0].strip()
+    idents = TYPE_IDENT_RE.findall(head)
+    return idents[-1] if idents else None
+
+
+def find_impl_self_types(src: str) -> set[str]:
+    """Return the set of `Self` type identifiers implemented by `impl` blocks in `src`.
+
+    Comments and string literals are masked via `rust_code`, multi-line headers are supported,
+    and `impl Trait for SelfType` attributes the block to `SelfType` (not `Trait`).
+    """
+    if "impl" not in src:
+        return set()
+    code = rust_code(src)
+    n = len(code)
+    result: set[str] = set()
+    pos = 0
+    while m := IMPL_KW_RE.search(code, pos):
+        pos = m.end()
+        # Reject `impl Trait` in fn signatures / return types (preceded by `:` or `->` or `(` or `,`).
+        j = m.start() - 1
+        while j >= 0 and code[j].isspace():
+            j -= 1
+        if j >= 0 and code[j] in (":", ">", "(", ",", "=", "<"):
+            continue
+        # Scan header up to opening `{` of the impl block (or `;` if malformed/not an impl block).
+        i = m.end()
+        depth_angle = depth_paren = depth_brack = 0
+        brace_pos = -1
+        while i < n:
+            ch = code[i]
+            if ch == "<":
+                depth_angle += 1
+            elif ch == ">":
+                if depth_angle > 0:
+                    depth_angle -= 1
+            elif ch == "(":
+                depth_paren += 1
+            elif ch == ")":
+                if depth_paren > 0:
+                    depth_paren -= 1
+            elif ch == "[":
+                depth_brack += 1
+            elif ch == "]":
+                if depth_brack > 0:
+                    depth_brack -= 1
+            elif depth_angle == 0 and depth_paren == 0 and depth_brack == 0:
+                if ch == "{":
+                    brace_pos = i
+                    break
+                if ch == ";":
+                    break
+            i += 1
+        if brace_pos == -1:
+            continue
+        header = code[m.end() : brace_pos].strip()
+        # Skip optional leading `impl<...>` generic parameter list.
+        if header.startswith("<"):
+            close = matching_delimiter(header, 0, "<", ">")
+            header = header[close + 1 :].strip()
+        # Strip top-level `where ...` clause and split on top-level `for`.
+        da = dp = db = 0
+        where_idx = -1
+        for_idx = -1
+        k = 0
+        hl = len(header)
+        while k < hl:
+            ch = header[k]
+            if ch == "<":
+                da += 1
+            elif ch == ">":
+                if da > 0:
+                    da -= 1
+            elif ch == "(":
+                dp += 1
+            elif ch == ")":
+                if dp > 0:
+                    dp -= 1
+            elif ch == "[":
+                db += 1
+            elif ch == "]":
+                if db > 0:
+                    db -= 1
+            elif da == 0 and dp == 0 and db == 0:
+                if (
+                    where_idx == -1
+                    and header.startswith("where", k)
+                    and (k == 0 or not (header[k - 1].isalnum() or header[k - 1] == "_"))
+                    and (k + 5 == hl or not (header[k + 5].isalnum() or header[k + 5] == "_"))
+                ):
+                    where_idx = k
+                    break
+                if (
+                    header.startswith("for", k)
+                    and (k == 0 or not (header[k - 1].isalnum() or header[k - 1] == "_"))
+                    and (k + 3 == hl or not (header[k + 3].isalnum() or header[k + 3] == "_"))
+                ):
+                    for_idx = k
+            k += 1
+        if where_idx != -1:
+            header = header[:where_idx].strip()
+        self_part = header[for_idx + 3 :].strip() if for_idx != -1 else header
+        ident = _extract_outer_type_ident(self_part)
+        if ident:
+            result.add(ident)
+        pos = brace_pos + 1
+    return result
 
 
 def analyze_ui_sloc(

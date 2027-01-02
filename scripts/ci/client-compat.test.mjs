@@ -354,12 +354,14 @@ void test('the source gate rejects comment and notification DTOs and operation s
     for (const source of [
       'const OP: &str = "listCommentChanges";',
       'const OP: &str = "readAllNotifications";',
-      'struct ImportedPage { edges: Vec<ImportedEdge> }',
+      'struct ImportedPage { edges: Vec<ImportedEdge>, page_info: PageInfo }',
       'struct ImportedEdge { cursor: String, node: Comment }',
-      '    pub(crate) edges: Vec<ImportedEdge>,',
-      '    node: Comment,',
+      'struct MultilineEdge {\n    cursor: String,\n    node: Comment,\n}',
+      'struct MultilinePage {\n    pub edges: Vec<ImportedEdge>,\n    pub page_info: PageInfo,\n}',
       '#[serde(rename = "edges")]',
       'let item = data.get("node");',
+      'let item = data["edges"][0]["node"];',
+      'edges { node { id } }',
     ]) {
       const { errors } = checkWireSources(
         [[path, source + ' // compat(client-0275): old-wire']],
@@ -373,6 +375,11 @@ void test('the source gate rejects comment and notification DTOs and operation s
       'packages/frontend/client/src/links.rs',
       'fn add_edges(edges: Vec<DocRefEdge>) {}',
     ],
+    [
+      'packages/frontend/client/src/links.rs',
+      'struct GraphEdgeList { pub(crate) edges: Vec<DocRefEdge> }',
+    ],
+    ['packages/frontend/client/src/domain/mod.rs', '    node: FolderNode,'],
     ['blocksuite/crates/doc/src/clone.rs', '    node: ClonedBlock,'],
     [
       'packages/frontend/client/src/domain/mod.rs',

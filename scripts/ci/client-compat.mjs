@@ -31,9 +31,15 @@ const forbiddenWire = [
 ];
 
 const clientWireFields = [
-  /"(?:edges|node)"/,
-  /(?:^\s*|\bstruct\s+\w+[^{}]*\{[^{}]*?)(?:pub(?:\([^)]+\))?\s+)?\b(?:edges|node)\s*:/,
+  /#\[serde\([^)]*rename\s*=\s*"(?:edges|node)"|\.(?:get|index)\(\s*"(?:edges|node)"\s*\)|\[\s*"(?:edges|node)"\s*\]/,
 ];
+const clientRelayStructRe = /\bstruct\s+\w+[^{};]*\{([^{}]*)\}/g;
+
+function stripRustComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '))
+    .replace(/\/\/[^\n]*/g, match => ' '.repeat(match.length));
+}
 
 const guardedRoots = [
   'packages/common/i18n/src',
@@ -268,6 +274,22 @@ export function checkWireSources(sources, backlog) {
         );
       }
     });
+    if (isClient) {
+      const stripped = stripRustComments(source);
+      for (const match of stripped.matchAll(clientRelayStructRe)) {
+        const body = match[1];
+        const isRelayEdge =
+          /\bcursor\s*:/.test(body) && /\bnode\s*:/.test(body);
+        const isRelayPage =
+          /\bedges\s*:/.test(body) && /\bpage_info\s*:/.test(body);
+        if (isRelayEdge || isRelayPage) {
+          const lineNo = stripped.slice(0, match.index).split('\n').length;
+          errors.push(
+            `${path}:${lineNo}: legacy wire syntax is forbidden in client core`
+          );
+        }
+      }
+    }
   }
   if (headings) {
     for (const [slug, location] of markers) {

@@ -9,7 +9,10 @@ from pathlib import Path
 
 from rust_sloc import (
     analyze_ui_sloc,
+    count_non_test_lines,
     count_sloc,
+    find_impl_self_types,
+    find_test_only_module_files,
     mask_inline_test_items,
     strip_cfg_test_mods,
 )
@@ -208,6 +211,114 @@ class RustSlocTests(unittest.TestCase):
             # platform/web/mod.rs: 1 SLOC
             # platform/web/viewport.rs: 1 SLOC (2 lines of #[cfg(test)] mod tests stripped)
             self.assertEqual(res["shipping_sloc"], 9 + 4 + 1 + 1)
+
+    def test_find_test_only_module_files_and_non_test_line_count(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "nested_tests").mkdir()
+            (root / "lib.rs").write_text(
+                "\n".join(
+                    [
+                        "mod prod;",
+                        "#[cfg(test)]",
+                        "mod unit_tests;",
+                        '#[cfg(all(test, not(target_family = "wasm")))]',
+                        "mod nested_tests;",
+                        '#[cfg(feature = "harness")]',
+                        "mod harness_mod;",
+                        '#[cfg(any(test, feature = "harness"))]',
+                        "mod dual_mod;",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (root / "prod.rs").write_text(
+                "fn p() {}\n" * 801,
+                encoding="utf-8",
+            )
+            (root / "unit_tests.rs").write_text(
+                "fn t() {}\n" * 900,
+                encoding="utf-8",
+            )
+            (root / "nested_tests" / "mod.rs").write_text(
+                "mod helpers;\n",
+                encoding="utf-8",
+            )
+            (root / "nested_tests" / "helpers.rs").write_text(
+                "fn h() {}\n" * 900,
+                encoding="utf-8",
+            )
+            (root / "harness_mod.rs").write_text("fn hm() {}\n", encoding="utf-8")
+            (root / "dual_mod.rs").write_text("fn dm() {}\n", encoding="utf-8")
+
+            files = sorted(root.rglob("*.rs"))
+            test_only = find_test_only_module_files(
+                files, read_fn=lambda p: p.read_text(encoding="utf-8")
+            )
+            rels = {p.relative_to(root.resolve()).as_posix() for p in test_only}
+            self.assertEqual(
+                rels,
+                {"unit_tests.rs", "nested_tests/mod.rs", "nested_tests/helpers.rs"},
+            )
+            self.assertNotIn("prod.rs", rels)
+            self.assertNotIn("harness_mod.rs", rels)
+            self.assertNotIn("dual_mod.rs", rels)
+            self.assertEqual(count_non_test_lines((root / "prod.rs").read_text(encoding="utf-8")), 801)
+
+        src_inline_blanks = (
+            "fn a() {}\n"
+            "fn b() {}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "\n"
+            "\n"
+            "    #[test]\n"
+            "    fn works() {}\n"
+            "}\n"
+        )
+        self.assertEqual(count_non_test_lines(src_inline_blanks), 2)
+
+    def test_shipping_roots_protected_from_cfg_test_path_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "lib.rs").write_text(
+                '#[cfg(test)]\n#[path = "runner.rs"]\nmod runner_tests;\n'
+                '#[cfg(test)]\n#[path = "helper.rs"]\nmod helper_tests;\n',
+                encoding="utf-8",
+            )
+            # Non-standard crate root `src/runner.rs` resolves `mod helper;` in `src/helper.rs`.
+            (root / "runner.rs").write_text("mod helper;\nfn main() {}\n", encoding="utf-8")
+            (root / "helper.rs").write_text("pub fn h() {}\n", encoding="utf-8")
+            files = sorted(root.rglob("*.rs"))
+            test_only = find_test_only_module_files(
+                files,
+                read_fn=lambda p: p.read_text(encoding="utf-8"),
+                shipping_roots=[root / "lib.rs", root / "runner.rs"],
+            )
+            self.assertEqual(test_only, set())
+
+    def test_find_impl_self_types_multiline_and_trait_for(self) -> None:
+        src = "\n".join(
+            [
+                "// impl PlaygroundView {}",
+                'const S: &str = "impl Overlays {}";',
+                "impl From<MobileShellView> for Wrapper {",
+                "    fn from(_: MobileShellView) -> Self { Self }",
+                "}",
+                "impl<T>",
+                "    crate::workbench::DesktopShellView<T>",
+                "where",
+                "    T: Clone,",
+                "{}",
+                "impl ui::Render for MobileShellView {",
+                "}",
+                "fn takes(x: impl Into<PlaygroundView>) {}",
+            ]
+        )
+        self.assertEqual(
+            find_impl_self_types(src),
+            {"Wrapper", "DesktopShellView", "MobileShellView"},
+        )
 
     def test_repo_ui_src_smoke(self) -> None:
         ui_src = Path(__file__).resolve().parents[2] / "ui" / "ui" / "src"
