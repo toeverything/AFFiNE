@@ -47,7 +47,13 @@ function isRowCovered(row: (typeof capabilityRows)[number], keys: ByokKey[]) {
   });
 }
 
-export const CoveragePanel = ({ keys }: { keys: ByokKey[] }) => {
+export const CoveragePanel = ({
+  keys,
+  isFreeSelfhosted,
+}: {
+  keys: ByokKey[];
+  isFreeSelfhosted: boolean;
+}) => {
   const t = useI18n();
 
   return (
@@ -57,6 +63,13 @@ export const CoveragePanel = ({ keys }: { keys: ByokKey[] }) => {
       </div>
       <div className={styles.rows}>
         {capabilityRows.map(row => {
+          if (
+            isFreeSelfhosted &&
+            (row.featureKind === 'transcript' ||
+              row.featureKind === 'workspace_indexing')
+          ) {
+            return null;
+          }
           const covered = isRowCovered(row, keys);
           return (
             <div

@@ -1,0 +1,26 @@
+[package]
+name                   = "server-spi"
+version                = "0.1.0"
+edition.workspace      = true
+license.workspace      = true
+publish.workspace      = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace  = true
+axum.workspace         = true
+chrono.workspace       = true
+futures-util.workspace = true
+serde.workspace        = true
+serde_json.workspace   = true
+server-types.workspace = true
+sqlx.workspace         = true
+thiserror.workspace    = true
+
+[dev-dependencies]
+serde_json.workspace      = true
+test-db-harness.workspace = true
+tokio.workspace           = true

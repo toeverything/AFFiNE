@@ -9,6 +9,7 @@ import { useMutation } from '@affine/core/components/hooks/use-mutation';
 import {
   AuthService,
   SelfhostLicenseService,
+  ServerService,
   WorkspaceSubscriptionService,
 } from '@affine/core/modules/cloud';
 import { WorkspacePermissionService } from '@affine/core/modules/permissions';
@@ -17,6 +18,7 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import { UserFriendlyError } from '@affine/error';
 import {
   createSelfhostCustomerPortalMutation,
+  isFreeSelfhostedOss,
   SubscriptionPlan,
   SubscriptionRecurring,
   SubscriptionVariant,
@@ -37,6 +39,10 @@ export const WorkspaceSettingLicense = ({
   onCloseSetting: () => void;
 }) => {
   const workspace = useService(WorkspaceService).workspace;
+  const serverService = useService(ServerService);
+  const isFreeOss = useLiveData(
+    serverService.server.config$.selector(c => isFreeSelfhostedOss(c))
+  );
 
   const t = useI18n();
 
@@ -56,7 +62,7 @@ export const WorkspaceSettingLicense = ({
       ) : (
         <>
           <SelfHostTeamCard />
-          <ReplaceLicenseModal />
+          {!isFreeOss ? <ReplaceLicenseModal /> : null}
           <TypeFormLink />
           <PaymentMethodUpdater />
         </>

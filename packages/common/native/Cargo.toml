@@ -1,6 +1,6 @@
 [package]
 edition      = "2024"
-license-file = "LICENSE"
+license      = "MPL-2.0"
 name         = "affine_common"
 publish      = false
 version      = "0.1.0"

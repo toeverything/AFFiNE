@@ -56,7 +56,14 @@ export const LifetimePlan = () => {
         <Trans
           i18nKey="com.affine.payment.lifetime.caption-2"
           components={{
-            a: <a className={styles.userPolicyLink} href="#" />,
+            a: (
+              <a
+                className={styles.userPolicyLink}
+                href="https://affine.pro/terms#fair-usage"
+                target="_blank"
+                rel="noreferrer"
+              />
+            ),
           }}
         />
       </div>

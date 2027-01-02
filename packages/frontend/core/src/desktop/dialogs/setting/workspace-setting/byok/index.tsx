@@ -8,12 +8,13 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import {
   deleteWorkspaceByokProfileMutation,
   type GraphQLQuery,
+  isFreeSelfhostedOss,
   probeWorkspaceByokProfileMutation,
   reorderWorkspaceByokProfilesMutation,
   workspaceByokSettingsQuery as byokSettingsQuery,
 } from '@affine/graphql';
 import { useI18n } from '@affine/i18n';
-import { useService } from '@toeverything/infra';
+import { useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { AddKeyModal } from './add-key-modal';
@@ -38,6 +39,9 @@ export const WorkspaceByokSetting = () => {
   const t = useI18n();
   const workspace = useService(WorkspaceService).workspace;
   const workspaceServer = useService(WorkspaceServerService);
+  const isFreeSelfhosted = useLiveData(
+    workspaceServer.server?.config$.selector(isFreeSelfhostedOss)
+  );
   const [settings, setSettings] = useState<ByokSettings | null>(null);
   const [usage, setUsage] = useState<ByokUsagePoint[]>([]);
   const [localKeys, setLocalKeys] = useState<ByokKey[]>([]);
@@ -364,7 +368,7 @@ export const WorkspaceByokSetting = () => {
             )}
           </div>
 
-          <CoveragePanel keys={keys} />
+          <CoveragePanel keys={keys} isFreeSelfhosted={!!isFreeSelfhosted} />
 
           <UsagePanel
             keys={keys}

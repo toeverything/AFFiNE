@@ -7,7 +7,12 @@ import { WorkspacePermissionService } from '@affine/core/modules/permissions';
 import { WorkspaceQuotaService } from '@affine/core/modules/quota';
 import { ShareInfoService } from '@affine/core/modules/share-doc';
 import type { WorkspaceMetadata } from '@affine/core/modules/workspace';
-import { ServerDeploymentType, SubscriptionPlan } from '@affine/graphql';
+import {
+  isFreeSelfhostedOss,
+  SelfhostedEditionFeature,
+  ServerDeploymentType,
+  SubscriptionPlan,
+} from '@affine/graphql';
 import { useI18n } from '@affine/i18n';
 import type { Store } from '@blocksuite/affine/store';
 import { LockIcon, PublishIcon } from '@blocksuite/icons/rc';
@@ -18,7 +23,6 @@ import {
   type Ref,
   useCallback,
   useEffect,
-  useMemo,
   useState,
 } from 'react';
 
@@ -51,23 +55,22 @@ export const ShareMenuContent = (props: ShareMenuProps) => {
   const [currentTab, setCurrentTab] = useState(ShareMenuTab.Share);
 
   const serverService = useService(ServerService);
-  const isSelfhosted = useLiveData(
-    serverService.server.config$.selector(
-      c => c.type === ServerDeploymentType.Selfhosted
-    )
-  );
+  const config = useLiveData(serverService.server.config$);
+  const isSelfhosted = config?.type === ServerDeploymentType.Selfhosted;
+  const isFreeOss = isFreeSelfhostedOss(config);
+  const isSelfhostedPro =
+    isSelfhosted &&
+    config.features?.some(
+      (feature: string) => feature === SelfhostedEditionFeature.SelfhostedPro
+    );
   const workspaceQuotaService = useService(WorkspaceQuotaService);
   const quota = useLiveData(workspaceQuotaService.quota.quota$);
-  const hittingPaywall = useMemo(() => {
-    if (isSelfhosted) {
-      return false;
-    }
-    if (quota) {
-      const { name } = quota;
-      return name.toLowerCase() === SubscriptionPlan.Free.toLowerCase();
-    }
-    return true;
-  }, [isSelfhosted, quota]);
+  const plan = quota?.name.toLowerCase();
+  const hittingPaywall = isSelfhosted
+    ? isFreeOss ||
+      (!!isSelfhostedPro && plan !== SubscriptionPlan.Team.toLowerCase())
+    : !plan || plan === SubscriptionPlan.Free.toLowerCase();
+  const blockDocGrants = isSelfhosted && hittingPaywall;
 
   const permissionService = useService(WorkspacePermissionService);
   const isOwner = useLiveData(permissionService.permission.isOwner$);
@@ -89,11 +92,11 @@ export const ShareMenuContent = (props: ShareMenuProps) => {
       return;
     }
     workspaceDialogService.open('setting', {
-      activeTab: 'plans',
-      scrollAnchor: 'cloudPricingPlan',
+      activeTab: isSelfhosted ? 'workspace:license' : 'plans',
+      scrollAnchor: isSelfhosted ? undefined : 'cloudPricingPlan',
     });
     return;
-  }, [isOwner, workspaceDialogService]);
+  }, [isOwner, isSelfhosted, workspaceDialogService]);
 
   const openPaywallModal = useCallback(() => {
     openConfirmModal({
@@ -101,10 +104,13 @@ export const ShareMenuContent = (props: ShareMenuProps) => {
         t[
           `com.affine.share-menu.paywall.${isOwner ? 'owner' : 'member'}.title`
         ](),
-      description:
-        t[
-          `com.affine.share-menu.paywall.${isOwner ? 'owner' : 'member'}.description`
-        ](),
+      description: isSelfhosted
+        ? t[
+            `com.affine.share-menu.paywall.${isOwner ? 'owner' : 'member'}.self-hosted-description`
+          ]()
+        : t[
+            `com.affine.share-menu.paywall.${isOwner ? 'owner' : 'member'}.description`
+          ](),
       confirmText:
         t[
           `com.affine.share-menu.paywall.${isOwner ? 'owner' : 'member'}.confirm`
@@ -120,19 +126,26 @@ export const ShareMenuContent = (props: ShareMenuProps) => {
         variant: isOwner ? 'primary' : 'custom',
       },
     });
-  }, [isOwner, onConfirm, openConfirmModal, t]);
+  }, [isOwner, isSelfhosted, onConfirm, openConfirmModal, t]);
+
+  const handleClickInvite = useCallback(() => {
+    if (blockDocGrants) {
+      openPaywallModal();
+      return;
+    }
+    setCurrentTab(ShareMenuTab.Invite);
+  }, [blockDocGrants, openPaywallModal]);
 
   if (currentTab === ShareMenuTab.Members) {
     return (
       <MemberManagement
         openPaywallModal={openPaywallModal}
         hittingPaywall={!!hittingPaywall}
+        blockMemberRoleChange={blockDocGrants}
         onClickBack={() => {
           setCurrentTab(ShareMenuTab.Share);
         }}
-        onClickInvite={() => {
-          setCurrentTab(ShareMenuTab.Invite);
-        }}
+        onClickInvite={handleClickInvite}
       />
     );
   }
@@ -141,6 +154,7 @@ export const ShareMenuContent = (props: ShareMenuProps) => {
       <InviteMemberEditor
         openPaywallModal={openPaywallModal}
         hittingPaywall={!!hittingPaywall}
+        blockNewMemberGrant={blockDocGrants}
         onClickCancel={() => {
           setCurrentTab(ShareMenuTab.Share);
         }}
@@ -181,9 +195,7 @@ export const ShareMenuContent = (props: ShareMenuProps) => {
           <SharePage
             hittingPaywall={!!hittingPaywall}
             openPaywallModal={openPaywallModal}
-            onClickInvite={() => {
-              setCurrentTab(ShareMenuTab.Invite);
-            }}
+            onClickInvite={handleClickInvite}
             onClickMembers={() => {
               setCurrentTab(ShareMenuTab.Members);
             }}

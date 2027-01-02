@@ -4,7 +4,7 @@
   <name>AFFiNE</name>
   <summary>Productivity and note-taking app</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT AND LicenseRef-proprietary=https://github.com/toeverything/AFFiNE/blob/canary/LICENSE</project_license>
+  <project_license>MPL-2.0</project_license>
   <url type="homepage">https://affine.pro</url>
   <url type="bugtracker">https://github.com/toeverything/AFFiNE/issues</url>
   <url type="help">https://docs.affine.pro/</url>

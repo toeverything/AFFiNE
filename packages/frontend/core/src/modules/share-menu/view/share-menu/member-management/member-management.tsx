@@ -18,10 +18,12 @@ import * as styles from './member-management.css';
 export const MemberManagement = ({
   openPaywallModal,
   hittingPaywall,
+  blockMemberRoleChange = false,
   onClickBack,
   onClickInvite,
 }: {
   hittingPaywall: boolean;
+  blockMemberRoleChange?: boolean;
   openPaywallModal: () => void;
   onClickBack: () => void;
   onClickInvite: () => void;
@@ -60,6 +62,7 @@ export const MemberManagement = ({
         <MemberList
           openPaywallModal={openPaywallModal}
           hittingPaywall={hittingPaywall}
+          blockMemberRoleChange={blockMemberRoleChange}
           grantedUserList={grantedUserList}
           grantedUserCount={grantedUserCount}
           loadMore={loadMore}
@@ -85,12 +88,14 @@ export const MemberManagement = ({
 const MemberList = ({
   openPaywallModal,
   hittingPaywall,
+  blockMemberRoleChange,
   grantedUserList,
   grantedUserCount,
   loadMore,
   canManageUsers,
 }: {
   hittingPaywall: boolean;
+  blockMemberRoleChange: boolean;
   canManageUsers: boolean;
   grantedUserList: GrantedUser[];
   grantedUserCount?: number;
@@ -105,11 +110,12 @@ const MemberList = ({
           grantedUser={data}
           openPaywallModal={openPaywallModal}
           hittingPaywall={hittingPaywall}
+          blockMemberRoleChange={blockMemberRoleChange}
           canManageUsers={canManageUsers}
         />
       );
     },
-    [canManageUsers, hittingPaywall, openPaywallModal]
+    [blockMemberRoleChange, canManageUsers, hittingPaywall, openPaywallModal]
   );
   return (
     <div className={styles.memberListStyle}>
@@ -120,6 +126,7 @@ const MemberList = ({
             grantedUser={item}
             openPaywallModal={openPaywallModal}
             hittingPaywall={hittingPaywall}
+            blockMemberRoleChange={blockMemberRoleChange}
             canManageUsers={canManageUsers}
           />
         ))

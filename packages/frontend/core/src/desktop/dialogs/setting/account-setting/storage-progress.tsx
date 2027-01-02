@@ -94,11 +94,7 @@ export const StorageProgress = ({ onUpgrade }: StorageProgressProgress) => {
       {hasPaymentFeature ? (
         <Tooltip
           options={{ hidden: percent < 100 }}
-          content={
-            isFreeUser
-              ? t['com.affine.storage.maximum-tips']()
-              : t['com.affine.storage.maximum-tips.pro']()
-          }
+          content={t['com.affine.storage.maximum-tips']()}
         >
           <span tabIndex={0}>
             <Button variant={buttonType} onClick={onUpgrade}>

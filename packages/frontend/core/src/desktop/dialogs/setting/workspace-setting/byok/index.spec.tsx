@@ -180,7 +180,9 @@ vi.mock('@affine/i18n', () => ({
 }));
 
 import { AddKeyModal } from './add-key-modal';
+import { CoveragePanel } from './coverage';
 import { endpointHintKey } from './metadata';
+import { type ByokKey, ByokStorage } from './types';
 
 const textCapability = {
   input: ['text'],
@@ -230,6 +232,35 @@ function settings(
     },
   };
 }
+
+test('hides Gemini transcript and indexing coverage on Community Edition', () => {
+  const gemini = {
+    configured: true,
+    enabled: true,
+    storage: ByokStorage.server,
+    capabilities: ['Text', 'Transcript', 'Indexing'],
+  } satisfies Partial<ByokKey>;
+  const keys = [gemini as ByokKey];
+  const { rerender } = render(
+    <CoveragePanel keys={keys} isFreeSelfhosted={false} />
+  );
+
+  for (const feature of ['transcript', 'workspace_indexing']) {
+    expect(
+      screen.getByTestId(`workspace-byok-coverage-${feature}`).dataset.covered
+    ).toBe('true');
+  }
+
+  rerender(<CoveragePanel keys={keys} isFreeSelfhosted />);
+  expect(screen.queryByTestId('workspace-byok-coverage-transcript')).toBeNull();
+  expect(
+    screen.queryByTestId('workspace-byok-coverage-workspace_indexing')
+  ).toBeNull();
+  expect(
+    screen.getByTestId('workspace-byok-coverage-chat').dataset.covered
+  ).toBe('true');
+  cleanup();
+});
 
 describe('BYOK settings behavior', () => {
   afterEach(() => {

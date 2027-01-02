@@ -174,7 +174,7 @@ We would like to express our gratitude to all the individuals who have already c
 
 ## Self-Host
 
-Begin with Docker to deploy your own feature-rich, unrestricted version of AFFiNE. Our team is diligently updating to the latest version. For more information on how to self-host AFFiNE, please refer to our [documentation](https://docs.affine.pro/self-host-affine).
+Use [Docker][latest packages] to deploy the self-hosted Community Edition of AFFiNE (free for up to 10 seats per workspace). See the [self-hosting documentation](https://docs.affine.pro/self-host-affine) for setup instructions.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/toeverything/AFFiNE)
 
@@ -202,20 +202,17 @@ See [docs/contributing/tutorial.md](./docs/contributing/tutorial.md) for details
 
 ## License
 
-### Editions
+- The [MIT License](./LICENSE-MIT) covers the BlockSuite JavaScript packages unless a separate notice applies. The `blocksuite/docs` and `blocksuite/docs-site` packages use MPL-2.0.
+- The [Mozilla Public License, version 2.0](./LICENSE-MPL-2.0) covers AFFiNE frontend source, shared client libraries including `packages/common/native`, and designated client assets unless a separate notice applies.
+- The [GNU Affero General Public License, version 3 only](./LICENSE-AGPL-3.0) covers the Community Edition server and its test harness. A separate [commercial license](./packages/backend/LICENSE) is also available.
 
-- AFFiNE Community Edition (CE) is the currently available version. It's free for self-hosting under the MIT license.
-
-- AFFiNE Enterprise Edition (EE) is yet to be published, it will have more advanced features and enterprise-oriented offerings, including but not exclusive to rebranding and SSO, advanced admin and audit, etc. You may refer to https://affine.pro/pricing for more information.
-
-See [LICENSE] for details.
+See the [license map](./LICENSE) for scope and exceptions.
 
 [all-contributors-badge]: https://img.shields.io/github/contributors/toeverything/AFFiNE
 [license]: ./LICENSE
 [building.md]: ./docs/BUILDING.md
 [update page]: https://affine.pro/blog/tag/release-note
-[jobs available]: ./docs/jobs.md
-[latest packages]: https://github.com/toeverything/AFFiNE/pkgs/container/affine-self-hosted
+[latest packages]: https://github.com/toeverything/AFFiNE/pkgs/container/affine
 [contributor license agreement]: https://cla-assistant.io/toeverything/AFFiNE
 [stars-icon]: https://img.shields.io/github/stars/toeverything/AFFiNE.svg?style=flat&logo=github&colorB=red&label=stars
 [codecov]: https://codecov.io/gh/toeverything/affine/branch/canary/graphs/badge.svg?branch=canary

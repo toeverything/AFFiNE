@@ -3921,6 +3921,10 @@ export function useAFFiNEI18N(): {
         limit: string;
     }>): string;
     /**
+      * `Self-Hosted Commercial License Terms (Version SH-1)`
+      */
+    ["com.affine.payment.self-hosted-commercial-terms"](): string;
+    /**
       * `Active`
       */
     ["com.affine.payment.subscription-status.active"](): string;
@@ -4205,7 +4209,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.payment.cloud.free.benefit.g2-5"](): string;
     /**
-      * `Local Editor under MIT license.`
+      * `Local Editor under MPL-2.0 license.`
       */
     ["com.affine.payment.cloud.free.description"](): string;
     /**
@@ -6312,7 +6316,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.settings.workspace.byok.header"](): string;
     /**
-      * `BYOK requires Pro, Team, or Believer`
+      * `BYOK requires Pro, Team, Believer, or AFFiNE AI`
       */
     ["com.affine.settings.workspace.byok.locked.title"](): string;
     /**
@@ -7240,6 +7244,16 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.settings.workspace.license.self-host-team"](): string;
     /**
+      * `Free open-source edition ({{memberCount}} seats).`
+      */
+    ["com.affine.settings.workspace.license.self-host-oss.description"](options: {
+        readonly memberCount: string;
+    }): string;
+    /**
+      * `Contact us to get access to the Pro image.`
+      */
+    ["com.affine.settings.workspace.license.self-host-oss.contact-pro"](): string;
+    /**
       * `This license will expire on {{expirationDate}}, with {{leftDays}} days remaining.`
       */
     ["com.affine.settings.workspace.license.self-host-team.team.description"](options: Readonly<{
@@ -7841,6 +7855,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.share-menu.paywall.owner.description"](): string;
     /**
+      * `Upgrade to Self-Hosted Team to unlock permission settings for this doc.`
+      */
+    ["com.affine.share-menu.paywall.owner.self-hosted-description"](): string;
+    /**
       * `Upgrade`
       */
     ["com.affine.share-menu.paywall.owner.confirm"](): string;
@@ -7852,6 +7870,10 @@ export function useAFFiNEI18N(): {
       * `Ask your workspace owner to upgrade to Pro or higher to enable permissions.`
       */
     ["com.affine.share-menu.paywall.member.description"](): string;
+    /**
+      * `Ask your workspace owner to upgrade to Self-Hosted Team to enable permissions.`
+      */
+    ["com.affine.share-menu.paywall.member.self-hosted-description"](): string;
     /**
       * `Got it`
       */
@@ -7940,10 +7962,6 @@ export function useAFFiNEI18N(): {
       * `You have reached the maximum capacity limit for your current account`
       */
     ["com.affine.storage.maximum-tips"](): string;
-    /**
-      * `Pro users will have unlimited storage capacity during the alpha test period of the team version`
-      */
-    ["com.affine.storage.maximum-tips.pro"](): string;
     /**
       * `Plan`
       */
@@ -11124,7 +11142,7 @@ export const TypedTrans: {
         ["1"]: JSX.Element;
     }>>;
     /**
-      * `Activate using the local key from <1>Toeverything.Inc</1>`
+      * `Activate using the local key from <1>AFFiNE</1>`
       */
     ["com.affine.settings.workspace.license.self-host-team.team.license"]: ComponentType<TypedTransProps<Readonly<{}>, {
         ["1"]: JSX.Element;

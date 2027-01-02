@@ -103,66 +103,132 @@ const canReplayTargetRanges =
     new StaticRange(document.createRange())
   ).getTargetRanges().length === 1;
 
-describe.skipIf(!canReplayTargetRanges).each([
-  ['desktop', false],
-  ['Android', true],
-] as const)('composition range (%s)', (_platform, android) => {
-  beforeEach(() => {
-    if (android) vi.stubGlobal('AffineAndroidIME', bridge);
-    return setupEditor();
+function setupAndroidEditor() {
+  vi.stubGlobal('AffineAndroidIME', bridge);
+  return setupEditor();
+}
+
+describe.skipIf(!canReplayTargetRanges)('composition target ranges', () => {
+  describe.each([
+    ['desktop', false],
+    ['Android', true],
+  ] as const)('composition range (%s)', (_platform, android) => {
+    beforeEach(() => {
+      if (android) vi.stubGlobal('AffineAndroidIME', bridge);
+      return setupEditor();
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    // Android keyboards re-open the word at the caret with setComposingRegion.
+    test('a composition over an existing word replaces that word', async () => {
+      const paragraph = makeParagraph('say teh');
+      await placeCaret(paragraph, 7);
+
+      compose(paragraph, 'compositionstart', 'teh');
+      composeText(paragraph, 'the', staticRange(paragraph, 4, 3));
+      compose(paragraph, 'compositionend', 'the');
+
+      await expect.poll(() => paragraph.text?.toString()).toBe('say the');
+      await expect
+        .poll(() => caret(paragraph))
+        .toEqual({ index: 7, length: 0 });
+    });
+
+    test('emptying a composition over an existing word deletes it', async () => {
+      const paragraph = makeParagraph('say teh');
+      await placeCaret(paragraph, 7);
+
+      compose(paragraph, 'compositionstart', 'teh');
+      composeText(paragraph, '', staticRange(paragraph, 4, 3));
+      compose(paragraph, 'compositionend');
+
+      await expect.poll(() => paragraph.text?.toString()).toBe('say ');
+      await expect
+        .poll(() => caret(paragraph))
+        .toEqual({ index: 4, length: 0 });
+    });
+
+    // Gecko leaves the caret after the composing text it writes into the DOM.
+    test('a composition at the end of a paragraph stays at its start when the caret moves on', async () => {
+      const paragraph = makeParagraph('abc');
+      await placeCaret(paragraph, 3);
+      const start = staticRange(paragraph, 3, 0);
+
+      compose(paragraph, 'compositionstart');
+      composeText(paragraph, 'x', start);
+      const node = start.startContainer as CharacterData;
+      node.insertData(start.startOffset, 'xy');
+      document.getSelection()!.collapse(node, start.startOffset + 2);
+      composeText(paragraph, 'xy', start);
+      compose(paragraph, 'compositionend', 'xy');
+
+      await expect.poll(() => paragraph.text?.toString()).toBe('abcxy');
+      await expect
+        .poll(() => caret(paragraph))
+        .toEqual({ index: 5, length: 0 });
+    });
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  describe('Android composition lifecycle', () => {
+    beforeEach(setupAndroidEditor);
 
-  // Android keyboards re-open the word at the caret with setComposingRegion.
-  test('a composition over an existing word replaces that word', async () => {
-    const paragraph = makeParagraph('say teh');
-    await placeCaret(paragraph, 7);
+    afterEach(() => vi.unstubAllGlobals());
 
-    compose(paragraph, 'compositionstart', 'teh');
-    composeText(paragraph, 'the', staticRange(paragraph, 4, 3));
-    compose(paragraph, 'compositionend', 'the');
+    test('uses the first target when the selection has left the paragraph', async () => {
+      const first = makeParagraph('say teh');
+      const second = makeParagraph('abc');
+      await placeCaret(first, 7);
+      const next = staticRange(second, 1, 0);
+      compose(first, 'compositionstart');
+      document.getSelection()!.collapse(next.startContainer, next.startOffset);
+      composeText(first, 'the', staticRange(first, 4, 3));
+      compose(first, 'compositionend', 'the');
+      await expect.poll(() => first.text?.toString()).toBe('say the');
+      expect(second.text?.toString()).toBe('abc');
+      expect(caret(second)).toEqual({ index: 1, length: 0 });
+    });
 
-    await expect.poll(() => paragraph.text?.toString()).toBe('say the');
-    await expect.poll(() => caret(paragraph)).toEqual({ index: 7, length: 0 });
-  });
+    test('the first target survives a missing native selection', async () => {
+      const paragraph = makeParagraph('say teh');
+      await placeCaret(paragraph, 7);
+      const target = staticRange(paragraph, 4, 3);
+      compose(paragraph, 'compositionstart');
+      document.getSelection()!.removeAllRanges();
+      composeText(paragraph, 'the', target);
+      document.getSelection()!.collapse(target.endContainer, target.endOffset);
+      compose(paragraph, 'compositionend', 'the');
 
-  test('emptying a composition over an existing word deletes it', async () => {
-    const paragraph = makeParagraph('say teh');
-    await placeCaret(paragraph, 7);
+      await expect.poll(() => paragraph.text?.toString()).toBe('say the');
+      await expect
+        .poll(() => caret(paragraph))
+        .toEqual({ index: 7, length: 0 });
+    });
 
-    compose(paragraph, 'compositionstart', 'teh');
-    composeText(paragraph, '', staticRange(paragraph, 4, 3));
-    compose(paragraph, 'compositionend');
+    test.each([0, 2])(
+      'keeps the WebView caret at %i after replacing a word',
+      async index => {
+        const paragraph = makeParagraph('你好か');
+        await placeCaret(paragraph, 3);
+        const target = staticRange(paragraph, 0, 2);
+        compose(paragraph, 'compositionstart');
+        compose(paragraph, 'compositionupdate', '你好');
+        composeText(paragraph, '我的', target);
+        const node = target.startContainer as CharacterData;
+        node.replaceData(target.startOffset, 2, '我的');
+        document.getSelection()!.collapse(node, target.startOffset + index);
+        dispatchInput(paragraph, '我的');
+        compose(paragraph, 'compositionend', '我的');
 
-    await expect.poll(() => paragraph.text?.toString()).toBe('say ');
-    await expect.poll(() => caret(paragraph)).toEqual({ index: 4, length: 0 });
-  });
-
-  // Gecko leaves the caret after the composing text it writes into the DOM.
-  test('a composition at the end of a paragraph stays at its start when the caret moves on', async () => {
-    const paragraph = makeParagraph('abc');
-    await placeCaret(paragraph, 3);
-    const start = staticRange(paragraph, 3, 0);
-
-    compose(paragraph, 'compositionstart');
-    composeText(paragraph, 'x', start);
-    const node = start.startContainer as CharacterData;
-    node.insertData(start.startOffset, 'xy');
-    document.getSelection()!.collapse(node, start.startOffset + 2);
-    composeText(paragraph, 'xy', start);
-    compose(paragraph, 'compositionend', 'xy');
-
-    await expect.poll(() => paragraph.text?.toString()).toBe('abcxy');
-    await expect.poll(() => caret(paragraph)).toEqual({ index: 5, length: 0 });
+        await expect.poll(() => paragraph.text?.toString()).toBe('我的か');
+        await expect.poll(() => caret(paragraph)).toEqual({ index, length: 0 });
+      }
+    );
   });
 });
 
 describe('Android composition lifecycle', () => {
-  beforeEach(() => {
-    vi.stubGlobal('AffineAndroidIME', bridge);
-    return setupEditor();
-  });
+  beforeEach(setupAndroidEditor);
 
   afterEach(() => vi.unstubAllGlobals());
 
@@ -271,23 +337,6 @@ describe('Android composition lifecycle', () => {
     }
   );
 
-  test.skipIf(!canReplayTargetRanges)(
-    'uses the first target when the selection has left the paragraph',
-    async () => {
-      const first = makeParagraph('say teh');
-      const second = makeParagraph('abc');
-      await placeCaret(first, 7);
-      const next = staticRange(second, 1, 0);
-      compose(first, 'compositionstart');
-      document.getSelection()!.collapse(next.startContainer, next.startOffset);
-      composeText(first, 'the', staticRange(first, 4, 3));
-      compose(first, 'compositionend', 'the');
-      await expect.poll(() => first.text?.toString()).toBe('say the');
-      expect(second.text?.toString()).toBe('abc');
-      expect(caret(second)).toEqual({ index: 1, length: 0 });
-    }
-  );
-
   test('leaving a marked word keeps the new caret without rebuilding the DOM', async () => {
     const paragraph = makeParagraph('Quick fox');
     await placeCaret(paragraph, 2);
@@ -366,45 +415,6 @@ describe('Android composition lifecycle', () => {
     expect(paragraph.text?.toString()).toBe('Quick');
     await expect.poll(() => caret(paragraph)).toEqual({ index: 3, length: 0 });
   });
-
-  test.skipIf(!canReplayTargetRanges)(
-    'the first target survives a missing native selection',
-    async () => {
-      const paragraph = makeParagraph('say teh');
-      await placeCaret(paragraph, 7);
-      const target = staticRange(paragraph, 4, 3);
-      compose(paragraph, 'compositionstart');
-      document.getSelection()!.removeAllRanges();
-      composeText(paragraph, 'the', target);
-      document.getSelection()!.collapse(target.endContainer, target.endOffset);
-      compose(paragraph, 'compositionend', 'the');
-
-      await expect.poll(() => paragraph.text?.toString()).toBe('say the');
-      await expect
-        .poll(() => caret(paragraph))
-        .toEqual({ index: 7, length: 0 });
-    }
-  );
-
-  test.skipIf(!canReplayTargetRanges).each([0, 2])(
-    'keeps the WebView caret at %i after replacing a word',
-    async index => {
-      const paragraph = makeParagraph('你好か');
-      await placeCaret(paragraph, 3);
-      const target = staticRange(paragraph, 0, 2);
-      compose(paragraph, 'compositionstart');
-      compose(paragraph, 'compositionupdate', '你好');
-      composeText(paragraph, '我的', target);
-      const node = target.startContainer as CharacterData;
-      node.replaceData(target.startOffset, 2, '我的');
-      document.getSelection()!.collapse(node, target.startOffset + index);
-      dispatchInput(paragraph, '我的');
-      compose(paragraph, 'compositionend', '我的');
-
-      await expect.poll(() => paragraph.text?.toString()).toBe('我的か');
-      await expect.poll(() => caret(paragraph)).toEqual({ index, length: 0 });
-    }
-  );
 
   test('a later preedit range cannot replace text after the original caret', async () => {
     const paragraph = makeParagraph('ab');

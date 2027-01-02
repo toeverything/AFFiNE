@@ -1,44 +1,85 @@
-The AFFiNE Enterprise Edition (EE) license (the “EE License”)
-Copyright (c) 2022-present TOEVERYTHING PTE. LTD. and its affiliates.
+AFFiNE Enterprise Edition License Copyright (c) 2022-present TOEVERYTHING
+PTE. LTD. and its affiliates.
 
-With regard to the AFFiNE Software:
+1. Scope and open-source rights
 
-This software and associated documentation files (the "Software") may only be
-used in production, if you (and any entity that you represent) have agreed to,
-and are in compliance with, the AFFiNE Subscription Terms of Service, available
-at https://affine.pro/terms/#subscription (the “EE Terms”), or other
-agreement governing the use of the Software, as agreed by you and AFFiNE,
-and otherwise have a valid AFFiNE Enterprise Edition subscription for the
-correct number of user seats. Subject to the foregoing sentence, you are free to
-modify this Software and publish patches to the Software. You agree that AFFiNE
-and/or its licensors (as applicable) retain all right, title and interest in and
-to all such modifications and/or patches, and all such modifications and/or
-patches may only be used, copied, modified, displayed, distributed, or otherwise
-exploited with a valid AFFiNE Enterprise Edition subscription for the correct
-number of user seats. Notwithstanding the foregoing, you may copy and modify
-the Software for development and testing purposes, without requiring a
-subscription. You agree that AFFiNE and/or its licensors (as applicable) retain
-all right, title and interest in and to all such modifications. You are not
-granted any other rights beyond what is expressly stated herein. Subject to the
-foregoing, it is forbidden to copy, merge, publish, distribute, sublicense,
-and/or sell the Software.
+"AFFiNE" means TOEVERYTHING PTE. LTD. Paths refer to the root of the AFFiNE
+source distribution. This text also applies to copies of the same materials
+in a package or build.
 
-This EE License applies only to the part of this Software that is not
-distributed as part of AFFiNE Community Edition (CE). Any part of this Software
-distributed as part of AFFiNE CE or is served client-side as an image, font,
-cascading stylesheet (CSS), file which produces or is compiled, arranged,
-augmented, or combined into client-side JavaScript, in whole or in part, is
-copyrighted under the MPL2.0 license. The full text of this EE License shall
-be included in all copies or substantial portions of the Software.
+"CE Server" means all first-party code, tools and documentation under
+packages/backend and tools/parity-harness, including their builds. It
+excludes separately licensed components and the Client Assets defined
+below. A commercial grant for the CE Server does not include proprietary
+components distributed separately.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+AFFiNE licenses the CE Server to you under the GNU Affero General Public
+License, version 3 only (AGPL-3.0-only). See LICENSE-AGPL-3.0 in the
+distribution. You do not need a subscription for that license. Sections 2
+and 3 describe a separate commercial license. They impose no conditions
+on the exercise of rights under the AGPL or any other independent license.
+Obtaining or losing commercial rights does not revoke those licenses.
 
-For all third party components incorporated into the AFFiNE Software, those
-components are licensed under the original license provided by the owner of the
-applicable component.
+"Client Assets" means the first-party images, fonts, CSS and client-side
+JavaScript that AFFiNE supplies for client use with the server and
+identifies in the release notices, together with their corresponding source
+files. AFFiNE offers these materials under the Mozilla Public License,
+version 2.0 (MPL-2.0). The notices identify the covered files and explain
+how to obtain their Source Code Form.
+Serving a file or using it as a build input does not by
+itself change its license. User content and server build tools are outside
+this definition.
+
+Components with separate notices, including third-party components, retain
+their own licenses. See the distribution notices for details. Nothing here
+changes a license already granted for an earlier release.
+
+2. Commercial grant
+
+"Customer" is the person or entity named in the applicable order or
+agreement. The AFFiNE Self-Hosted Commercial License Terms are available at
+https://affine.pro/self-hosted-terms
+
+The version incorporated into the applicable order or agreement governs.
+A website update alone does not amend that version.
+
+A "Standard Subscription" is an order accepted by Customer and confirmed
+by AFFiNE that expressly incorporates those terms and grants their standard
+self-hosted license. A "Signed Agreement" is a written commercial agreement
+signed by authorized representatives of both parties. It includes the
+schedules it incorporates. Electronic signatures are acceptable. A Signed
+Agreement grants only the rights it specifies. The online terms apply to it
+only to the extent incorporated.
+
+For the term of a Standard Subscription, AFFiNE grants Customer a
+nonexclusive, nontransferable, nonsublicensable license to copy, modify,
+build, test, deploy and run the covered CE Server for Customer's internal
+operations within the purchased scope and seat limits, subject to the
+incorporated terms. This grant includes modified CE Server builds.
+
+A product name, payment, activation or access alone grants no source rights.
+Only a Signed Agreement identifying the relevant proprietary components and
+versions may expressly grant access to their source code. Each right to
+copy, modify, build, deploy or distribute that code or a resulting build
+requires an express grant. A component inventory alone grants no rights.
+
+3. Conditions and end of coverage
+
+The Signed Agreement controls within its scope. For a Standard Subscription,
+the order and its Component Schedule specify the purchase details and
+covered components within the limits of the incorporated terms. Those
+terms control over inconsistent commercial wording here. Except as the
+Signed Agreement expressly permits or applicable law requires, Customer
+must not resell, sublicense, redistribute, offer as a hosted service or
+circumvent the limits on materials used under this commercial grant.
+
+Customer retains its copyright in Customer Patches as defined in the
+incorporated terms. Ownership of additions grants no rights in underlying
+materials. Providing them for support does not assign them to AFFiNE.
+When coverage ends, Customer must stop the affected commercial use and
+follow the applicable return and deletion requirements. Independent
+licenses remain available on their own terms.
+
+Except as expressly agreed or required by applicable law, AFFiNE provides
+the materials under this commercial grant as is, without warranties of
+merchantability, fitness for a particular purpose or noninfringement.

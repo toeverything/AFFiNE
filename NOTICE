@@ -1,0 +1,10 @@
+AFFiNE Server
+
+The Client Assets distributed in /app/static use the Mozilla Public License,
+version 2.0 (MPL-2.0). See /app/LICENSE-MPL-2.0 for the license text.
+
+Get the corresponding source from https://github.com/toeverything/AFFiNE.
+Select the source tag for your image version or the Git revision used to
+build the image.
+
+Third-party open-source components use their respective licenses.

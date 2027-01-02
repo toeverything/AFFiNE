@@ -30,11 +30,13 @@ import * as styles from './member-item.css';
 export const MemberItem = ({
   openPaywallModal,
   hittingPaywall,
+  blockMemberRoleChange = false,
   grantedUser,
   canManageUsers,
 }: {
   grantedUser: GrantedUser;
   hittingPaywall: boolean;
+  blockMemberRoleChange?: boolean;
   canManageUsers: boolean;
   openPaywallModal: () => void;
 }) => {
@@ -95,6 +97,7 @@ export const MemberItem = ({
               userId={user.id}
               memberRole={grantedUser.role}
               hittingPaywall={hittingPaywall}
+              blockMemberRoleChange={blockMemberRoleChange}
               openPaywallModal={openPaywallModal}
             />
           }
@@ -120,12 +123,14 @@ export const MemberItem = ({
 const Options = ({
   openPaywallModal,
   hittingPaywall,
+  blockMemberRoleChange,
   memberRole,
   userId,
 }: {
   userId: string;
   memberRole: DocRole;
   hittingPaywall: boolean;
+  blockMemberRoleChange: boolean;
   openPaywallModal: () => void;
 }) => {
   const t = useI18n();
@@ -144,6 +149,10 @@ const Options = ({
 
   const updateUserRole = useCallback(
     async (userId: string, role: DocRole) => {
+      if (blockMemberRoleChange) {
+        openPaywallModal();
+        return;
+      }
       track.$.sharePanel.$.modifyUserDocRole({ control: 'Update', role });
       try {
         const res = await docGrantedUsersService.updateUserRole(userId, role);
@@ -164,7 +173,7 @@ const Options = ({
         });
       }
     },
-    [docGrantedUsersService, t]
+    [blockMemberRoleChange, docGrantedUsersService, openPaywallModal, t]
   );
 
   const changeToManager = useAsyncCallback(async () => {
@@ -247,22 +256,29 @@ const Options = ({
 
   return (
     <>
-      {operationButtonInfo.map(item => (
-        <MenuItem
-          key={item.label}
-          onSelect={item.onClick}
-          selected={memberRole === item.role}
-          disabled={!canManageUsers}
-        >
-          <div className={styles.planTagContainer}>
-            {item.label} {item.showPlanTag ? <PlanTag /> : null}
-          </div>
-        </MenuItem>
-      ))}
-      <MenuItem onSelect={openTransferOwnerModal} disabled={!canTransferOwner}>
-        {t['com.affine.share-menu.member-management.set-as-owner']()}
-      </MenuItem>
-      <MenuSeparator />
+      {!blockMemberRoleChange ? (
+        <>
+          {operationButtonInfo.map(item => (
+            <MenuItem
+              key={item.label}
+              onSelect={item.onClick}
+              selected={memberRole === item.role}
+              disabled={!canManageUsers}
+            >
+              <div className={styles.planTagContainer}>
+                {item.label} {item.showPlanTag ? <PlanTag /> : null}
+              </div>
+            </MenuItem>
+          ))}
+          <MenuItem
+            onSelect={openTransferOwnerModal}
+            disabled={!canTransferOwner}
+          >
+            {t['com.affine.share-menu.member-management.set-as-owner']()}
+          </MenuItem>
+          <MenuSeparator />
+        </>
+      ) : null}
       <MenuItem
         onSelect={removeMember}
         type="danger"

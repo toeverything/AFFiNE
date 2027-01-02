@@ -15,7 +15,7 @@
     ],
     "constEnum": false
   },
-  "license": "MIT",
+  "license": "MPL-2.0",
   "ava": {
     "extensions": {
       "mts": "module"

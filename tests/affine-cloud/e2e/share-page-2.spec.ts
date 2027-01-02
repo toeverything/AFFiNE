@@ -142,8 +142,36 @@ test('Inline latex modal should be not shown in shared mode when clicking', asyn
   });
   await page.keyboard.press('Enter', { delay: 50 });
 
-  await page.keyboard.type('$$E=mc^2$$');
-  await page.keyboard.press('Space');
+  const paragraphEditor = page
+    .locator('affine-paragraph rich-text .inline-editor[data-v-root="true"]')
+    .first();
+  await expect(paragraphEditor).toBeVisible();
+  await paragraphEditor.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const richText = document.querySelector<
+          HTMLElement & {
+            inlineEditor?: {
+              getInlineRange: () => unknown;
+              focusIndex: (index: number) => void;
+            };
+          }
+        >('affine-paragraph rich-text');
+        const inlineEditor = richText?.inlineEditor;
+        if (!inlineEditor) {
+          return false;
+        }
+        if (inlineEditor.getInlineRange() === null) {
+          inlineEditor.focusIndex(0);
+        }
+        return inlineEditor.getInlineRange() !== null;
+      })
+    )
+    .toBe(true);
+
+  await page.keyboard.type('$$E=mc^2$$', { delay: 50 });
+  await page.keyboard.press('Space', { delay: 50 });
 
   // there should be a inline latex node
   const latexLocator = page.locator('affine-latex-node');

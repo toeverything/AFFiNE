@@ -26,7 +26,7 @@ const links = [
     label: 'Star AFFiNE on GitHub',
   },
   {
-    href: BUILD_CONFIG.githubUrl,
+    href: `${BUILD_CONFIG.githubUrl}/issues`,
     icon: <MailWarningIcon size={20} />,
     label: 'Report an Issue',
   },

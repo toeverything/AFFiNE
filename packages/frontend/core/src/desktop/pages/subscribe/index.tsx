@@ -2,6 +2,7 @@ import { Button, Loading } from '@affine/component';
 import { UrlService } from '@affine/core/modules/url';
 import { UserFriendlyError } from '@affine/error';
 import { SubscriptionPlan, SubscriptionRecurring } from '@affine/graphql';
+import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
 import { effect, fromPromise, useServices } from '@toeverything/infra';
 import { nanoid } from 'nanoid';
@@ -83,7 +84,9 @@ export const Component = () => {
     SubscriptionService,
     UrlService,
   });
+  const t = useI18n();
   const [searchParams] = useSearchParams();
+  const [startSelfhostCheckout, setStartSelfhostCheckout] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [retryCount, setRetryCount] = useState(0);
@@ -92,8 +95,12 @@ export const Component = () => {
 
   const { plan, recurring, variant } = getProductTriple(searchParams);
   const coupon = searchParams.get('coupon');
+  const isSelfhostTeam = plan === SubscriptionPlan.SelfHostedTeam;
 
   useEffect(() => {
+    if (isSelfhostTeam && !startSelfhostCheckout) {
+      return;
+    }
     const call = effect(
       switchMap(() => {
         return fromPromise(async signal => {
@@ -159,6 +166,8 @@ export const Component = () => {
     subscriptionService,
     jumpToSignIn,
     idempotencyKey,
+    isSelfhostTeam,
+    startSelfhostCheckout,
     plan,
     jumpToIndex,
     recurring,
@@ -170,7 +179,23 @@ export const Component = () => {
 
   return (
     <div className={container}>
-      {!error ? (
+      {isSelfhostTeam ? (
+        <a
+          href="https://affine.pro/self-hosted-terms"
+          target="_blank"
+          rel="noreferrer"
+        >
+          {t['com.affine.payment.self-hosted-commercial-terms']()}
+        </a>
+      ) : null}
+      {isSelfhostTeam && !startSelfhostCheckout ? (
+        <Button
+          variant="primary"
+          onClick={() => setStartSelfhostCheckout(true)}
+        >
+          {t['Continue']()}
+        </Button>
+      ) : !error ? (
         <>
           {message}
           <br />

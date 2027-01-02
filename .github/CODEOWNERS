@@ -1,2 +1,18 @@
 /blocksuite/ @toeverything/blocksuite-core
 /packages/frontend/core/src/blocksuite @toeverything/blocksuite-core
+
+/.github/CODEOWNERS @darkskygit
+/.github/CLA.md @darkskygit
+/LICENSE* @darkskygit
+/LICENSE @darkskygit
+/LICENSE-MIT @darkskygit
+/LICENSE-AGPL-3.0 @darkskygit
+/LICENSE-MPL-2.0 @darkskygit
+/NOTICE* @darkskygit
+/THIRD-PARTY-NOTICES* @darkskygit
+/COMPONENT-SCHEDULE* @darkskygit
+/legal/ @darkskygit
+/packages/backend/**/LICENSE* @darkskygit
+/packages/backend/**/NOTICE* @darkskygit
+/packages/common/native/LICENSE* @darkskygit
+/tools/parity-harness/LICENSE* @darkskygit
