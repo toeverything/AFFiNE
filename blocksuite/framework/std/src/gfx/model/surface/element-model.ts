@@ -102,15 +102,17 @@ export abstract class GfxPrimitiveElementModel<
     return true;
   }
 
-  get deserializedXYWH() {
+  get deserializedXYWH(): XYWH {
     const xywh = this.xywh;
+    let cached = this._local.get('deserializedXYWH') as XYWH | undefined;
 
-    if (!this._lastXYWH || xywh !== this._lastXYWH) {
-      this._local.set('deserializedXYWH', deserializeXYWH(xywh));
+    if (!cached || this._lastXYWH !== xywh) {
+      cached = deserializeXYWH(xywh);
+      this._local.set('deserializedXYWH', cached);
       this._lastXYWH = xywh;
     }
 
-    return (this._local.get('deserializedXYWH') as XYWH) ?? [0, 0, 0, 0];
+    return cached;
   }
 
   /**
@@ -450,7 +452,6 @@ export abstract class GfxGroupLikeElementModel<
 
   invalidateXYWH() {
     this._xywhDirty = true;
-    this._local.delete('deserializedXYWH');
   }
 
   refreshXYWH(local: boolean) {
@@ -466,7 +467,6 @@ export abstract class GfxGroupLikeElementModel<
       }
 
       this._local.set('xywh', nextXYWH);
-      this._local.delete('deserializedXYWH');
 
       this._onChange({
         props: {

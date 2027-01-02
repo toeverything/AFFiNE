@@ -1,3 +1,4 @@
+import { deserializeXYWH, type XYWH } from '@blocksuite/global/gfx';
 import {
   createAutoIncrementIdGenerator,
   TestWorkspace,
@@ -5,7 +6,10 @@ import {
 import { describe, expect, test, vi } from 'vitest';
 
 import { effects } from '../../effects.js';
-import type { TestShapeElement } from '../test-gfx-element.js';
+import type {
+  TestGroupElement,
+  TestShapeElement,
+} from '../test-gfx-element.js';
 import {
   RootBlockSchemaExtension,
   type SurfaceBlockModel,
@@ -415,4 +419,64 @@ describe('surface group index cache', () => {
     // keep one explicit check on element-based lookup path
     expect(surfaceModel.getGroup(shape as any)).toBe(fakeGroup);
   });
+});
+
+describe('group xywh cache', () => {
+  test.each<{
+    name: string;
+    extraChildXYWH: `[${number},${number},${number},${number}]`;
+    expectedAfterAdd: XYWH;
+    expectedAfterRemove: XYWH;
+  }>([
+    {
+      name: 'unchanged outer bounds after adding and removing an interior child',
+      extraChildXYWH: '[3100,6550,50,50]',
+      expectedAfterAdd: [3000, 6500, 400, 200],
+      expectedAfterRemove: [3000, 6500, 400, 200],
+    },
+    {
+      name: 'expanded then restored outer bounds after adding and removing an exterior child',
+      extraChildXYWH: '[3500,6500,100,200]',
+      expectedAfterAdd: [3000, 6500, 600, 200],
+      expectedAfterRemove: [3000, 6500, 400, 200],
+    },
+  ])(
+    'group deserializedXYWH stays consistent with xywh for $name',
+    ({ extraChildXYWH, expectedAfterAdd, expectedAfterRemove }) => {
+      const { surfaceModel } = commonSetup();
+      const outerId = surfaceModel.addElement({
+        type: 'testShape',
+        xywh: '[3000,6500,400,200]',
+      });
+      const extraId = surfaceModel.addElement({
+        type: 'testShape',
+        xywh: extraChildXYWH,
+      });
+      const groupId = surfaceModel.addElement({
+        type: 'testGroup',
+      });
+      const group = surfaceModel.getElementById(groupId)! as TestGroupElement;
+      const outer = surfaceModel.getElementById(outerId)!;
+      const extra = surfaceModel.getElementById(extraId)!;
+
+      group.addChild(outer);
+      expect(group.deserializedXYWH).toEqual([3000, 6500, 400, 200]);
+
+      group.addChild(extra);
+      expect(group.deserializedXYWH).toEqual(expectedAfterAdd);
+      expect([group.x, group.y, group.w, group.h]).toEqual(
+        deserializeXYWH(group.xywh)
+      );
+
+      // oxlint-disable-next-line unicorn/prefer-dom-node-remove
+      group.removeChild(extra);
+      expect(group.deserializedXYWH).toEqual(expectedAfterRemove);
+      expect([group.x, group.y, group.w, group.h]).toEqual(
+        deserializeXYWH(group.xywh)
+      );
+
+      group.invalidateXYWH();
+      expect(group.deserializedXYWH).toEqual(expectedAfterRemove);
+    }
+  );
 });

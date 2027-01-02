@@ -3,8 +3,9 @@ import type {
   BrushElementModel,
   ConnectorElementModel,
   GroupElementModel,
+  MindmapElementModel,
 } from '@blocksuite/affine/model';
-import { serializeXYWH } from '@blocksuite/global/gfx';
+import { deserializeXYWH, serializeXYWH } from '@blocksuite/global/gfx';
 import { beforeEach, describe, expect, test } from 'vitest';
 
 import { wait } from '../utils/common.js';
@@ -162,6 +163,77 @@ describe('group', () => {
 
     expect(group.xywh).toBe(serializeXYWH(50, 60, 100, 100));
   });
+
+  test.each([
+    {
+      name: 'group',
+      run: () => {
+        const outerShapeId = model.addElement({
+          type: 'shape',
+          xywh: serializeXYWH(3000, 6500, 400, 200),
+        });
+        const innerShapeId = model.addElement({
+          type: 'shape',
+          xywh: serializeXYWH(3100, 6550, 50, 50),
+        });
+        const groupId = model.addElement({
+          type: 'group',
+          children: {
+            [outerShapeId]: true,
+          },
+        });
+        const group = model.getElementById(groupId) as GroupElementModel;
+        const expected = [3000, 6500, 400, 200];
+
+        expect(group.deserializedXYWH).toEqual(expected);
+
+        group.addChild(model.getElementById(innerShapeId)!);
+        expect(group.deserializedXYWH).toEqual(expected);
+        expect([group.x, group.y, group.w, group.h]).toEqual(
+          deserializeXYWH(group.xywh)
+        );
+      },
+    },
+    {
+      name: 'mindmap',
+      run: () => {
+        const mindmapId = model.addElement({
+          type: 'mindmap',
+          children: {
+            text: 'root',
+            xywh: serializeXYWH(3000, 6500, 100, 40),
+            children: [{ text: 'upper' }, { text: 'lower' }],
+          },
+        });
+        const mindmap = model.getElementById(mindmapId) as MindmapElementModel;
+        mindmap.layout();
+
+        const [upperNode, lowerNode] = mindmap.tree.children;
+        mindmap.addNode(upperNode, undefined, undefined, {
+          text: 'upper child',
+        });
+        mindmap.layout();
+        const expected = deserializeXYWH(mindmap.xywh);
+        expect(mindmap.deserializedXYWH).toEqual(expected);
+
+        const lowerChildId = mindmap.addNode(lowerNode, undefined, undefined, {
+          text: 'lower child',
+        });
+        mindmap.layout();
+        expect(mindmap.deserializedXYWH).toEqual(deserializeXYWH(mindmap.xywh));
+
+        model.deleteElement(lowerChildId);
+        mindmap.layout();
+        expect(mindmap.deserializedXYWH).toEqual(deserializeXYWH(mindmap.xywh));
+        expect([mindmap.x, mindmap.y, mindmap.w, mindmap.h]).toEqual(expected);
+      },
+    },
+  ])(
+    '$name keeps deserializedXYWH after childIds update with unchanged outer bounds',
+    ({ run }) => {
+      run();
+    }
+  );
 });
 
 describe('connector', () => {

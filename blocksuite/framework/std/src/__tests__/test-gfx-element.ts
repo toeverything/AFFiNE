@@ -1,10 +1,13 @@
 import type { SerializedXYWH } from '@blocksuite/global/gfx';
+import * as Y from 'yjs';
 
 import {
   convert,
   derive,
   field,
+  GfxGroupLikeElementModel,
   GfxLocalElementModel,
+  type GfxModel,
   GfxPrimitiveElementModel,
 } from '../gfx/index.js';
 
@@ -37,6 +40,27 @@ export class TestShapeElement extends GfxPrimitiveElementModel {
   })
   @field()
   accessor shapeType: 'rect' | 'triangle' = 'rect';
+}
+
+export class TestGroupElement extends GfxGroupLikeElementModel {
+  @field()
+  accessor children: Y.Map<boolean> = new Y.Map();
+
+  override rotate: number = 0;
+
+  get type() {
+    return 'testGroup';
+  }
+
+  addChild(element: GfxModel) {
+    this.children.set(element.id, true);
+    this.setChildIds(Array.from(this.children.keys()), true);
+  }
+
+  removeChild(element: GfxModel) {
+    this.children.delete(element.id);
+    this.setChildIds(Array.from(this.children.keys()), true);
+  }
 }
 
 export class TestLocalElement extends GfxLocalElementModel {
