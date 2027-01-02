@@ -718,7 +718,7 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
-    async fn blob_upload_and_download_preserve_padded_and_unpadded_keys() {
+    async fn blob_upload_and_download_accept_base64url_and_hex_sha256_keys() {
         use std::collections::VecDeque;
 
         use affine_store::{DocAddress, WorkspaceResource};
@@ -752,8 +752,27 @@ mod tests {
         let payload = b"verified blob bytes".to_vec();
         let padded = affine_store::blob::compute_blob_key(&payload);
         let unpadded = padded.trim_end_matches('=').to_owned();
+        let hex_lower = affine_store::blob::compute_sha256_hex(&payload);
+        let hex_upper = hex_lower.to_ascii_uppercase();
+        let hex_mixed: String = hex_lower
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
 
-        for (key, alternate_key) in [(&unpadded, &padded), (&padded, &unpadded)] {
+        for (key, alternate_key) in [
+            (&unpadded, &padded),
+            (&padded, &unpadded),
+            (&hex_lower, &padded),
+            (&hex_upper, &hex_lower),
+            (&hex_mixed, &hex_upper),
+        ] {
             let ok = |body| {
                 Ok(RawHttpResponse {
                     status: 200,

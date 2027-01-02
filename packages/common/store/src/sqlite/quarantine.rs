@@ -388,7 +388,8 @@ impl SqliteDocStorage {
             .fetch_all(&mut *tx)
             .await?;
         for row in clock_rows {
-            candidates.entry(row.try_get(0)?).or_default().0 = Some(row.try_get(1)?);
+            candidates.entry(row.try_get(0)?).or_default().0 =
+                Some(super::decode_sqlite_timestamp(&row, 1)?);
         }
         if candidates.is_empty() {
             tx.commit().await?;
@@ -412,7 +413,7 @@ impl SqliteDocStorage {
         for row in p_rows {
             let (rp, id): (&str, String) = (row.try_get(0)?, row.try_get(1)?);
             if rp == peer {
-                let clk: Option<NaiveDateTime> = row.try_get(2)?;
+                let clk = super::decode_opt_sqlite_timestamp(&row, 2)?;
                 if let Some(ts) = clk.filter(|t| *t != epoch) {
                     pushed_map.insert(id, ts);
                 }
@@ -458,7 +459,7 @@ impl SqliteDocStorage {
             for row in qb.build().fetch_all(&mut *tx).await? {
                 if let Some(st) = state_mut(&doc_ids, &mut states, row.try_get(0)?) {
                     st.had_snap = true;
-                    let ts: NaiveDateTime = row.try_get(1)?;
+                    let ts = super::decode_sqlite_timestamp(&row, 1)?;
                     if st.pushed.is_none_or(|p| ts > p) {
                         st.unpushed_snap = Some((ts, BASE64.encode(row.try_get::<&[u8], _>(2)?)));
                     }
@@ -468,7 +469,7 @@ impl SqliteDocStorage {
             for row in qb.build().fetch_all(&mut *tx).await? {
                 if let Some(st) = state_mut(&doc_ids, &mut states, row.try_get(1)?) {
                     st.total_updates += 1;
-                    let ts: NaiveDateTime = row.try_get(2)?;
+                    let ts = super::decode_sqlite_timestamp(&row, 2)?;
                     if st.pushed.is_none_or(|p| ts > p) {
                         let b64 = BASE64.encode(row.try_get::<&[u8], _>(3)?);
                         st.db_unpushed.push((row.try_get(0)?, ts, b64));
@@ -499,11 +500,11 @@ impl SqliteDocStorage {
             qb.push(" AND peer NOT");
             let mut qb = push_in(qb, &excl);
             qb.push(
-                " AND pushed_clock != 0 AND (inventory_kind IS NULL \
+                " AND (inventory_kind IS NULL \
                  OR inventory_kind NOT IN ('receipt_watermark', 'revoked_quarantine', 'tombstone'))",
             );
             for row in qb.build().fetch_all(&mut *tx).await? {
-                let clk: Option<NaiveDateTime> = row.try_get(1)?;
+                let clk = super::decode_opt_sqlite_timestamp(&row, 1)?;
                 if let Some(ts) = clk.filter(|t| *t != epoch)
                     && let Some(st) = state_mut(&doc_ids, &mut states, row.try_get(0)?)
                 {
@@ -861,7 +862,7 @@ mod tests {
         let mut candidate_docs: BTreeSet<String> = in_mem_by_doc.keys().cloned().collect();
         for row in clock_rows {
             let doc_id: String = row.try_get("doc_id")?;
-            let local_clock: NaiveDateTime = row.try_get("timestamp")?;
+            let local_clock = crate::sqlite::decode_sqlite_timestamp(&row, "timestamp")?;
             candidate_docs.insert(doc_id.clone());
             clock_map.insert(doc_id, local_clock);
         }
@@ -897,7 +898,7 @@ mod tests {
                         .fetch_optional(&mut *tx)
                         .await?
                 {
-                    let ts: NaiveDateTime = r.try_get("updated_at")?;
+                    let ts = crate::sqlite::decode_sqlite_timestamp(&r, "updated_at")?;
                     if pushed_clock.is_none_or(|pushed| ts > pushed) {
                         let data: Vec<u8> = r.try_get("data")?;
                         unpushed_snapshot = Some(QuarantinedUpdateRow {
@@ -906,21 +907,25 @@ mod tests {
                         });
                     }
                 }
-                let update_rows = sqlx::query(
-                    "SELECT created_at, data FROM updates WHERE doc_id = $1 ORDER BY created_at ASC",
-                )
-                .bind(&doc_id)
-                .fetch_all(&mut *tx)
-                .await?;
+                let update_rows =
+                    sqlx::query("SELECT rowid, created_at, data FROM updates WHERE doc_id = $1")
+                        .bind(&doc_id)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                let mut keyed = Vec::with_capacity(update_rows.len());
                 for ur in update_rows {
-                    let ts: NaiveDateTime = ur.try_get("created_at")?;
+                    let rowid: i64 = ur.try_get(0)?;
+                    let ts = crate::sqlite::decode_sqlite_timestamp(&ur, "created_at")?;
+                    keyed.push((ts, rowid, ur.try_get::<Vec<u8>, _>("data")?));
+                }
+                keyed.sort_by_key(|(ts, rowid, _)| (*ts, *rowid));
+                for (ts, rowid, data) in keyed {
                     if pushed_clock.is_none_or(|pushed| ts > pushed) {
-                        let data: Vec<u8> = ur.try_get("data")?;
                         unpushed_updates.push(QuarantinedUpdateRow {
                             timestamp_ms: naive_utc_to_millis(ts),
                             data_b64: BASE64.encode(data),
                         });
-                        unpushed_timestamps.push(ts);
+                        unpushed_timestamps.push((rowid, ts));
                     }
                 }
             }
@@ -997,7 +1002,7 @@ mod tests {
             .await?;
             if has_db_unpushed {
                 let other_max_pushed: Option<NaiveDateTime> = sqlx::query(
-                    "SELECT MAX(pushed_clock) FROM peer_clocks \
+                    "SELECT pushed_clock FROM peer_clocks \
                      WHERE doc_id = $1 AND peer NOT IN ($2, $3, $4, $5, $6) \
                        AND (inventory_kind IS NULL \
                             OR inventory_kind NOT IN ('receipt_watermark', 'revoked_quarantine', 'tombstone'))",
@@ -1008,32 +1013,41 @@ mod tests {
                 .bind(&ledger_peer)
                 .bind(PENDING_REMOTE_DELETE_PEER)
                 .bind(LOCAL_DELETED_DOC_PEER)
-                .fetch_one(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await?
-                .try_get::<Option<NaiveDateTime>, _>(0)?
-                .filter(|ts| *ts != DateTime::UNIX_EPOCH.naive_utc());
+                .iter()
+                .map(|row| crate::sqlite::decode_sqlite_timestamp(row, 0))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|ts| *ts != DateTime::UNIX_EPOCH.naive_utc())
+                .max();
                 let safe_floor = match (pushed_clock, other_max_pushed) {
                     (Some(a), Some(b)) => Some(a.max(b)),
                     (a, b) => a.or(b),
                 };
                 if let Some(floor) = safe_floor {
-                    for ts in unpushed_timestamps {
+                    for (rowid, ts) in unpushed_timestamps {
                         if ts > floor {
-                            sqlx::query(
-                                "DELETE FROM updates WHERE doc_id = $1 AND created_at = $2",
-                            )
-                            .bind(&doc_id)
-                            .bind(ts)
-                            .execute(&mut *tx)
-                            .await?;
+                            sqlx::query("DELETE FROM updates WHERE rowid = $1")
+                                .bind(rowid)
+                                .execute(&mut *tx)
+                                .await?;
                         }
                     }
                     if had_unpushed_snapshot {
-                        sqlx::query("DELETE FROM snapshots WHERE doc_id = $1 AND updated_at > $2")
-                            .bind(&doc_id)
-                            .bind(floor)
-                            .execute(&mut *tx)
-                            .await?;
+                        let snap_ts: Option<NaiveDateTime> =
+                            sqlx::query("SELECT updated_at FROM snapshots WHERE doc_id = $1")
+                                .bind(&doc_id)
+                                .fetch_optional(&mut *tx)
+                                .await?
+                                .map(|row| crate::sqlite::decode_sqlite_timestamp(&row, 0))
+                                .transpose()?;
+                        if snap_ts.is_some_and(|ts| ts > floor) {
+                            sqlx::query("DELETE FROM snapshots WHERE doc_id = $1")
+                                .bind(&doc_id)
+                                .execute(&mut *tx)
+                                .await?;
+                        }
                     }
                     let has_baseline_rows: bool = sqlx::query(
                         "SELECT EXISTS(SELECT 1 FROM snapshots WHERE doc_id = $1) \
@@ -1692,6 +1706,57 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn quarantine_unpushed_updates_honors_rfc3339_offset_pushed_clock() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        let alice = test_scope("alice");
+        let peer = scoped_peer_key(&alice);
+        let cipher = Sha256HmacCipher::new([0x33; 32]);
+        let payload = make_update(1, "doc-off", "unpushed-after-offset");
+        let local_ts = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_opt(2, 0, 0)
+            .unwrap();
+        let local_ms = naive_utc_to_millis(local_ts);
+        storage
+            .push_update("doc-off", &payload, local_ms)
+            .await
+            .unwrap();
+        // 03:00+02:00 == 01:00Z < 02:00Z, so doc-off has an unpushed local update.
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) \
+             VALUES ($1, 'doc-off', '2026-12-10T03:00:00+02:00')",
+        )
+        .bind(&peer)
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+
+        let summary = storage
+            .quarantine_unpushed_updates_for_revoked_scope(
+                &alice,
+                "ws-off",
+                &[],
+                &cipher,
+                [0x44; 24],
+                local_ms + 1_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.quarantined_doc_ids, vec!["doc-off"]);
+        assert_eq!(summary.quarantined_update_rows, 1);
+        assert!(storage.get_doc_updates("doc-off").await.unwrap().is_empty());
+        assert_eq!(
+            storage
+                .list_quarantined_docs_for_scope(&alice)
+                .await
+                .unwrap()
+                .len(),
+            1
         );
     }
 }

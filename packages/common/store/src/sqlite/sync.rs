@@ -4,19 +4,83 @@ use chrono::NaiveDateTime;
 use sqlx::{QueryBuilder, Row, Sqlite};
 
 use super::{
-    DocClock, PeerWorkspaceState, SqliteDocStorage, WorkspaceDocInventory, millis_to_naive_utc,
-    naive_utc_to_millis,
+    DocClock, PeerWorkspaceState, SqliteDocStorage, WorkspaceDocInventory,
+    decode_opt_sqlite_timestamp, decode_sqlite_timestamp, millis_to_naive_utc, naive_utc_to_millis,
 };
 use crate::{AccountScope, PeerSyncEvent, error::StoreResult};
 
 fn row_to_doc_clock(row: &sqlx::sqlite::SqliteRow) -> StoreResult<DocClock> {
     Ok(DocClock {
         doc_id: row.try_get("doc_id")?,
-        timestamp: row.try_get("timestamp")?,
+        timestamp: decode_sqlite_timestamp(row, "timestamp")?,
     })
 }
 
+#[derive(Clone, Copy)]
+enum PeerClockColumn {
+    Remote,
+    PulledRemote,
+    Pushed,
+}
+
+impl PeerClockColumn {
+    const fn select_sql(self) -> &'static str {
+        match self {
+            Self::Remote => "SELECT remote_clock FROM peer_clocks WHERE peer = $1 AND doc_id = $2",
+            Self::PulledRemote => {
+                "SELECT pulled_remote_clock FROM peer_clocks WHERE peer = $1 AND doc_id = $2"
+            }
+            Self::Pushed => "SELECT pushed_clock FROM peer_clocks WHERE peer = $1 AND doc_id = $2",
+        }
+    }
+
+    const fn upsert_sql(self) -> &'static str {
+        match self {
+            Self::Remote => {
+                "INSERT INTO peer_clocks (peer, doc_id, remote_clock) VALUES ($1, $2, $3) \
+                 ON CONFLICT(peer, doc_id) DO UPDATE SET remote_clock = excluded.remote_clock;"
+            }
+            Self::PulledRemote => {
+                "INSERT INTO peer_clocks (peer, doc_id, pulled_remote_clock) VALUES ($1, $2, $3) \
+                 ON CONFLICT(peer, doc_id) DO UPDATE SET pulled_remote_clock = excluded.pulled_remote_clock;"
+            }
+            Self::Pushed => {
+                "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) VALUES ($1, $2, $3) \
+                 ON CONFLICT(peer, doc_id) DO UPDATE SET pushed_clock = excluded.pushed_clock;"
+            }
+        }
+    }
+}
+
 impl SqliteDocStorage {
+    async fn advance_peer_clock_column(
+        &self,
+        column: PeerClockColumn,
+        peer: &str,
+        doc_id: &str,
+        clock: NaiveDateTime,
+    ) -> StoreResult<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing: Option<NaiveDateTime> = sqlx::query(column.select_sql())
+            .bind(peer)
+            .bind(doc_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|row| decode_sqlite_timestamp(&row, 0))
+            .transpose()?;
+        if existing.is_some_and(|current| clock <= current) {
+            return Ok(());
+        }
+        sqlx::query(column.upsert_sql())
+            .bind(peer)
+            .bind(doc_id)
+            .bind(clock)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn get_peer_remote_clocks(&self, peer: &str) -> StoreResult<Vec<DocClock>> {
         let rows =
             sqlx::query("SELECT doc_id, remote_clock AS timestamp FROM peer_clocks WHERE peer = ?")
@@ -48,16 +112,8 @@ impl SqliteDocStorage {
         doc_id: &str,
         clock: NaiveDateTime,
     ) -> StoreResult<()> {
-        sqlx::query(
-            "INSERT INTO peer_clocks (peer, doc_id, remote_clock) VALUES ($1, $2, $3) \
-             ON CONFLICT(peer, doc_id) DO UPDATE SET remote_clock = $3 WHERE remote_clock < $3;",
-        )
-        .bind(peer)
-        .bind(doc_id)
-        .bind(clock)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        self.advance_peer_clock_column(PeerClockColumn::Remote, peer, doc_id, clock)
+            .await
     }
 
     pub async fn get_peer_pulled_remote_clocks(&self, peer: &str) -> StoreResult<Vec<DocClock>> {
@@ -92,17 +148,8 @@ impl SqliteDocStorage {
         doc_id: &str,
         clock: NaiveDateTime,
     ) -> StoreResult<()> {
-        sqlx::query(
-            "INSERT INTO peer_clocks (peer, doc_id, pulled_remote_clock) VALUES ($1, $2, $3) \
-             ON CONFLICT(peer, doc_id) DO UPDATE SET pulled_remote_clock = $3 \
-             WHERE pulled_remote_clock < $3;",
-        )
-        .bind(peer)
-        .bind(doc_id)
-        .bind(clock)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        self.advance_peer_clock_column(PeerClockColumn::PulledRemote, peer, doc_id, clock)
+            .await
     }
 
     pub async fn get_peer_pushed_clocks(&self, peer: &str) -> StoreResult<Vec<DocClock>> {
@@ -136,16 +183,8 @@ impl SqliteDocStorage {
         doc_id: &str,
         clock: NaiveDateTime,
     ) -> StoreResult<()> {
-        sqlx::query(
-            "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) VALUES ($1, $2, $3) \
-             ON CONFLICT(peer, doc_id) DO UPDATE SET pushed_clock = $3 WHERE pushed_clock < $3;",
-        )
-        .bind(peer)
-        .bind(doc_id)
-        .bind(clock)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        self.advance_peer_clock_column(PeerClockColumn::Pushed, peer, doc_id, clock)
+            .await
     }
 
     /// List all document IDs whose local `clocks.timestamp` is strictly newer than
@@ -174,8 +213,8 @@ impl SqliteDocStorage {
 
         let mut out = Vec::new();
         for row in rows {
-            let local_clock: NaiveDateTime = row.try_get("local_clock")?;
-            let pushed_clock: Option<NaiveDateTime> = row.try_get("pushed_clock")?;
+            let local_clock = decode_sqlite_timestamp(&row, "local_clock")?;
+            let pushed_clock = decode_opt_sqlite_timestamp(&row, "pushed_clock")?;
             if pushed_clock.is_none_or(|pushed| local_clock > pushed) {
                 let doc_id: String = row.try_get("doc_id")?;
                 out.push((doc_id, naive_utc_to_millis(local_clock)));
@@ -213,7 +252,7 @@ impl SqliteDocStorage {
             }
             let kind: Option<String> = record.try_get("inventory_kind")?;
             let pending: bool = record.try_get("pending_create")?;
-            let remote_clock: NaiveDateTime = record.try_get("remote_clock")?;
+            let remote_clock = decode_sqlite_timestamp(&record, "remote_clock")?;
             let timestamp = naive_utc_to_millis(remote_clock);
 
             if kind.as_deref() == Some("doc") || pending {
@@ -256,7 +295,7 @@ impl SqliteDocStorage {
         docs: &[WorkspaceDocInventory],
         clocks: &HashMap<String, i64>,
     ) -> StoreResult<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "INSERT INTO peer_clocks (peer, doc_id) VALUES ($1, $2) \
              ON CONFLICT(peer, doc_id) DO NOTHING",
@@ -288,8 +327,28 @@ impl SqliteDocStorage {
         .execute(&mut *tx)
         .await?;
 
+        let mut existing_clocks: HashMap<String, NaiveDateTime> = HashMap::new();
+        for row in sqlx::query("SELECT doc_id, remote_clock FROM peer_clocks WHERE peer = ?")
+            .bind(peer)
+            .fetch_all(&mut *tx)
+            .await?
+        {
+            existing_clocks.insert(row.try_get(0)?, decode_sqlite_timestamp(&row, 1)?);
+        }
+
         // Each statement binds at most 750 values, below the SQLite limit of 999.
-        let clocks: Vec<(&String, &i64)> = clocks.iter().collect();
+        let clocks: Vec<(&String, NaiveDateTime)> = clocks
+            .iter()
+            .map(|(doc_id, &timestamp)| {
+                let incoming = millis_to_naive_utc(timestamp);
+                let next = existing_clocks
+                    .get(doc_id.as_str())
+                    .copied()
+                    .map_or(incoming, |current| current.max(incoming));
+                existing_clocks.insert((*doc_id).clone(), next);
+                (doc_id, next)
+            })
+            .collect();
         for chunk in clocks.chunks(250) {
             let mut qb = QueryBuilder::new(
                 "INSERT INTO peer_clocks (peer, doc_id, remote_clock, inventory_kind) ",
@@ -297,34 +356,46 @@ impl SqliteDocStorage {
             qb.push_values(chunk, |mut row, (doc_id, timestamp)| {
                 row.push_bind(peer)
                     .push_bind(doc_id.as_str())
-                    .push_bind(millis_to_naive_utc(**timestamp))
+                    .push_bind(*timestamp)
                     .push("'reserved'");
             });
             qb.push(
                 " ON CONFLICT(peer, doc_id) DO UPDATE SET \
-                 remote_clock = MAX(peer_clocks.remote_clock, excluded.remote_clock), \
+                 remote_clock = excluded.remote_clock, \
                  inventory_kind = 'reserved'",
             );
             qb.build().execute(&mut *tx).await?;
         }
 
-        for chunk in docs.chunks(150) {
+        let docs_with_clocks: Vec<(&WorkspaceDocInventory, NaiveDateTime)> = docs
+            .iter()
+            .map(|doc| {
+                let incoming = millis_to_naive_utc(doc.timestamp);
+                let next = existing_clocks
+                    .get(doc.doc_id.as_str())
+                    .copied()
+                    .map_or(incoming, |current| current.max(incoming));
+                existing_clocks.insert(doc.doc_id.clone(), next);
+                (doc, next)
+            })
+            .collect();
+        for chunk in docs_with_clocks.chunks(150) {
             let mut qb = QueryBuilder::new(
                 "INSERT INTO peer_clocks (\
                    peer, doc_id, remote_clock, inventory_kind, lifecycle, lifecycle_changed_at\
                  ) ",
             );
-            qb.push_values(chunk, |mut row, doc| {
+            qb.push_values(chunk, |mut row, (doc, timestamp)| {
                 row.push_bind(peer)
                     .push_bind(doc.doc_id.as_str())
-                    .push_bind(millis_to_naive_utc(doc.timestamp))
+                    .push_bind(*timestamp)
                     .push("'doc'")
                     .push_bind(doc.lifecycle.as_deref())
                     .push_bind(doc.lifecycle_changed_at);
             });
             qb.push(
                 " ON CONFLICT(peer, doc_id) DO UPDATE SET \
-                 remote_clock = MAX(peer_clocks.remote_clock, excluded.remote_clock), \
+                 remote_clock = excluded.remote_clock, \
                  inventory_kind = 'doc', \
                  lifecycle = excluded.lifecycle, \
                  lifecycle_changed_at = excluded.lifecycle_changed_at",
@@ -480,7 +551,12 @@ pub(super) async fn advance_peer_remote_clocks_on_tx(
         .bind(doc_id)
         .fetch_optional(&mut **tx)
         .await?
-        .map(|row| Ok::<_, sqlx::Error>((row.try_get(0)?, row.try_get(1)?)))
+        .map(|row| {
+            Ok::<_, sqlx::Error>((
+                decode_sqlite_timestamp(&row, 0)?,
+                decode_sqlite_timestamp(&row, 1)?,
+            ))
+        })
         .transpose()?;
         let Some((remote, pulled)) = next(ms, current.as_ref()) else {
             return Ok(());
@@ -513,7 +589,13 @@ pub(super) async fn advance_peer_remote_clocks_on_tx(
         qb.push(")");
         for row in qb.build().fetch_all(&mut **tx).await? {
             if let Some((&doc_id, _)) = remote_clocks.get_key_value(row.try_get::<&str, _>(0)?) {
-                current.insert(doc_id, (row.try_get(1)?, row.try_get(2)?));
+                current.insert(
+                    doc_id,
+                    (
+                        decode_sqlite_timestamp(&row, 1)?,
+                        decode_sqlite_timestamp(&row, 2)?,
+                    ),
+                );
             }
         }
     }
@@ -1093,5 +1175,189 @@ mod tests {
                 "doc-d-plus-1ms".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn peer_clock_setters_and_inventory_compare_rfc3339_and_space_timestamps_chronologically()
+    {
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_milli_opt(2, 0, 0, 500)
+            .unwrap();
+        let base_ms = naive_utc_to_millis(base);
+        // (case, stored SQL text, incoming ms, expected ms after advance)
+        let cases: [(&str, &str, i64, i64); 5] = [
+            (
+                "older rfc3339 T vs newer space",
+                "2026-12-10T01:00:00.000Z",
+                base_ms,
+                base_ms,
+            ),
+            (
+                "same second older subsec rfc3339 T vs newer subsec space",
+                "2026-12-10T02:00:00.123Z",
+                base_ms,
+                base_ms,
+            ),
+            (
+                "same second exact equal rfc3339 T vs space",
+                "2026-12-10T02:00:00.500Z",
+                base_ms,
+                base_ms,
+            ),
+            (
+                "newer rfc3339 T kept over older space",
+                "2026-12-10T03:00:00.000Z",
+                base_ms,
+                naive_utc_to_millis(
+                    chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+                        .unwrap()
+                        .and_hms_opt(3, 0, 0)
+                        .unwrap(),
+                ),
+            ),
+            (
+                "rfc3339 offset earlier than utc incoming",
+                "2026-12-10T03:00:00+02:00",
+                base_ms,
+                base_ms,
+            ),
+        ];
+
+        for (name, stored, incoming_ms, expected_ms) in cases {
+            let storage = SqliteDocStorage::new(":memory:");
+            storage.connect().await.unwrap();
+            sqlx::query(
+                "INSERT INTO peer_clocks (peer, doc_id, remote_clock, pulled_remote_clock, \
+                 pushed_clock) VALUES ('cloud', 'doc-1', $1, $1, $1)",
+            )
+            .bind(stored)
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+
+            let incoming = millis_to_naive_utc(incoming_ms);
+            storage
+                .set_peer_remote_clock("cloud", "doc-1", incoming)
+                .await
+                .unwrap();
+            storage
+                .set_peer_pulled_remote_clock("cloud", "doc-1", incoming)
+                .await
+                .unwrap();
+            storage
+                .set_peer_pushed_clock("cloud", "doc-1", incoming)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                naive_utc_to_millis(
+                    storage
+                        .get_peer_remote_clock("cloud", "doc-1")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .timestamp
+                ),
+                expected_ms,
+                "remote_clock: {name}"
+            );
+            assert_eq!(
+                naive_utc_to_millis(
+                    storage
+                        .get_peer_pulled_remote_clock("cloud", "doc-1")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .timestamp
+                ),
+                expected_ms,
+                "pulled_remote_clock: {name}"
+            );
+            assert_eq!(
+                naive_utc_to_millis(
+                    storage
+                        .get_peer_pushed_clock("cloud", "doc-1")
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .timestamp
+                ),
+                expected_ms,
+                "pushed_clock: {name}"
+            );
+
+            // Also verify install_peer_workspace_state on both reserved clocks and docs.
+            let inv_storage = SqliteDocStorage::new(":memory:");
+            inv_storage.connect().await.unwrap();
+            for doc in ["res-1", "doc-1"] {
+                sqlx::query(
+                    "INSERT INTO peer_clocks (peer, doc_id, remote_clock) VALUES ('cloud', $1, $2)",
+                )
+                .bind(doc)
+                .bind(stored)
+                .execute(&inv_storage.pool)
+                .await
+                .unwrap();
+            }
+            let token = inv_storage
+                .get_peer_workspace_state("cloud", "ws-root")
+                .await
+                .unwrap()
+                .cache_token;
+            assert!(
+                inv_storage
+                    .install_peer_workspace_state(
+                        "cloud",
+                        "ws-root",
+                        token,
+                        &[WorkspaceDocInventory {
+                            doc_id: "doc-1".into(),
+                            timestamp: incoming_ms,
+                            lifecycle: None,
+                            lifecycle_changed_at: None,
+                            pending_create: false,
+                        }],
+                        &HashMap::from([("res-1".to_string(), incoming_ms)]),
+                    )
+                    .await
+                    .unwrap(),
+                "install: {name}"
+            );
+            let state = inv_storage
+                .get_peer_workspace_state("cloud", "ws-root")
+                .await
+                .unwrap();
+            assert_eq!(
+                state.clocks.get("res-1"),
+                Some(&expected_ms),
+                "reserved: {name}"
+            );
+            let doc = state.docs.iter().find(|d| d.doc_id == "doc-1").unwrap();
+            assert_eq!(doc.timestamp, expected_ms, "doc: {name}");
+        }
+
+        // list_unpushed_doc_clocks must honor RFC 3339 timezone offset (+02:00 -> 01:00Z < 02:00Z).
+        let unpushed_storage = SqliteDocStorage::new(":memory:");
+        unpushed_storage.connect().await.unwrap();
+        sqlx::query(
+            "INSERT INTO clocks (doc_id, timestamp) VALUES ('off-1', '2026-12-10 02:00:00')",
+        )
+        .execute(&unpushed_storage.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO peer_clocks (peer, doc_id, pushed_clock) \
+             VALUES ('cloud', 'off-1', '2026-12-10T03:00:00+02:00')",
+        )
+        .execute(&unpushed_storage.pool)
+        .await
+        .unwrap();
+        let unpushed = unpushed_storage
+            .list_unpushed_doc_clocks("cloud")
+            .await
+            .unwrap();
+        assert_eq!(unpushed.len(), 1);
+        assert_eq!(unpushed[0].0, "off-1");
     }
 }

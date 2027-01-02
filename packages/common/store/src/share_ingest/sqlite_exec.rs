@@ -176,17 +176,21 @@ pub(super) async fn read_doc_updates(
         }
         None => None,
     };
-    let rows = sqlx::query("SELECT data FROM updates WHERE doc_id = $1 ORDER BY created_at;")
+    let rows = sqlx::query("SELECT rowid, created_at, data FROM updates WHERE doc_id = $1;")
         .bind(doc_id)
         .fetch_all(&mut *conn)
         .await?;
-    let mut updates = Vec::with_capacity(rows.len());
+    let mut keyed = Vec::with_capacity(rows.len());
     for r in rows {
         let bin: Vec<u8> = r.try_get("data")?;
         if !bin.is_empty() && bin != [0, 0] {
-            updates.push(bin);
+            let rowid: i64 = r.try_get(0)?;
+            let ts = crate::sqlite::decode_sqlite_timestamp(&r, 1)?;
+            keyed.push((ts, rowid, bin));
         }
     }
+    keyed.sort_by_key(|(ts, rowid, _)| (*ts, *rowid));
+    let updates = keyed.into_iter().map(|(_, _, bin)| bin).collect();
     Ok((snap, updates))
 }
 
@@ -204,12 +208,9 @@ pub(super) async fn append_doc_update_and_clock(
             .bind(doc_id)
             .fetch_optional(&mut *conn)
             .await?
-            .map(|row| row.try_get("timestamp"))
+            .map(|row| crate::sqlite::decode_sqlite_timestamp(&row, "timestamp"))
             .transpose()?;
-    let effective_ts = match existing_clock {
-        Some(clock_ts) if clock_ts >= base_ts => clock_ts + chrono::Duration::milliseconds(1),
-        _ => base_ts,
-    };
+    let effective_ts = crate::sqlite::next_monotonic_clock(existing_clock, base_ts)?;
 
     sqlx::query("INSERT INTO updates (doc_id, data, created_at) VALUES ($1, $2, $3);")
         .bind(doc_id)
@@ -220,7 +221,7 @@ pub(super) async fn append_doc_update_and_clock(
 
     sqlx::query(
         "INSERT INTO clocks (doc_id, timestamp) VALUES ($1, $2) \
-         ON CONFLICT(doc_id) DO UPDATE SET timestamp = MAX(clocks.timestamp, excluded.timestamp);",
+         ON CONFLICT(doc_id) DO UPDATE SET timestamp = excluded.timestamp;",
     )
     .bind(doc_id)
     .bind(effective_ts)
@@ -1331,6 +1332,54 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, StoreError::DocNotFound(ref id) if id == "gone"));
         assert!(!gone_row(&mut conn).await);
+
+        let _ = conn.close().await;
+        storage.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn append_doc_update_and_read_doc_updates_honor_rfc3339_and_utc_order() {
+        let dir = std::env::temp_dir().join(format!("affine-share-ts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("ws.db");
+        let storage = SqliteDocStorage::new(db_path.to_str().unwrap());
+        storage.connect().await.unwrap();
+        let mut conn = SqliteConnection::connect(db_path.to_str().unwrap())
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO clocks (doc_id, timestamp) VALUES ('doc-1', '2026-12-10T01:00:00.000Z')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let incoming = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_milli_opt(2, 0, 0, 500)
+            .unwrap();
+        append_doc_update_and_clock(&mut conn, "doc-1", &[1, 2, 3], incoming)
+            .await
+            .unwrap();
+        let clock = storage.get_doc_clock("doc-1").await.unwrap().unwrap();
+        assert_eq!(clock.timestamp, incoming);
+
+        sqlx::query(
+            "INSERT INTO updates (doc_id, created_at, data) VALUES \
+             ('doc-order', '2026-12-10 02:00:00', $1), \
+             ('doc-order', '2026-12-10T03:00:00+02:00', $2), \
+             ('doc-order', '2026-12-10T01:30:00.000Z', $3)",
+        )
+        .bind(&[3u8, 3][..])
+        .bind(&[1u8, 1][..])
+        .bind(&[2u8, 2][..])
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let (_, updates) = read_doc_updates(&mut conn, "doc-order").await.unwrap();
+        assert_eq!(updates, vec![vec![1, 1], vec![2, 2], vec![3, 3]]);
 
         let _ = conn.close().await;
         storage.close().await;

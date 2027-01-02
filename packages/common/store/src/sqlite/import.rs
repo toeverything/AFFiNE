@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::NaiveDateTime;
+use sqlx::Row;
 
 use super::{DocRecord, SqliteDocStorage, merge_updates};
 use crate::error::{StoreError, StoreResult};
@@ -185,13 +186,14 @@ impl SqliteDocStorage {
     /// Write a validated v1 workspace to a new v2 file. The v1 root has a NULL document ID.
     pub async fn convert_workspace_import_v1(&self, path: &Path, root: &str) -> StoreResult<()> {
         let mut source = self.pool.begin().await?;
-        let rows: Vec<(Option<String>, Vec<u8>, Option<NaiveDateTime>)> =
-            sqlx::query_as("SELECT doc_id, data, timestamp FROM updates ORDER BY id")
-                .fetch_all(&mut *source)
-                .await?;
+        let raw_rows = sqlx::query("SELECT doc_id, data, timestamp FROM updates ORDER BY id")
+            .fetch_all(&mut *source)
+            .await?;
         let mut updates = BTreeMap::<Option<String>, (NaiveDateTime, Vec<Vec<u8>>)>::new();
-        for (id, bytes, timestamp) in rows {
-            let timestamp = timestamp.unwrap_or_default();
+        for row in raw_rows {
+            let id: Option<String> = row.try_get(0)?;
+            let bytes: Vec<u8> = row.try_get(1)?;
+            let timestamp = super::decode_opt_sqlite_timestamp(&row, 2)?.unwrap_or_default();
             let (latest, frames) = updates.entry(id).or_insert_with(|| (timestamp, Vec::new()));
             *latest = (*latest).max(timestamp);
             frames.push(bytes);
@@ -213,12 +215,15 @@ impl SqliteDocStorage {
                     })
                     .await?;
                 }
-                let blobs: Vec<(String, Vec<u8>, Option<NaiveDateTime>)> =
-                    sqlx::query_as("SELECT key, data, timestamp FROM blobs")
-                        .fetch_all(&mut *source)
-                        .await?;
+                let blob_rows = sqlx::query("SELECT key, data, timestamp FROM blobs")
+                    .fetch_all(&mut *source)
+                    .await?;
                 let mut txn = dest.pool.begin().await?;
-                for (key, data, timestamp) in blobs {
+                for row in blob_rows {
+                    let key: String = row.try_get(0)?;
+                    let data: Vec<u8> = row.try_get(1)?;
+                    let timestamp =
+                        super::decode_opt_sqlite_timestamp(&row, 2)?.unwrap_or_default();
                     sqlx::query(
                         "INSERT INTO blobs (key, size, data, mime, created_at)
                          VALUES (?, ?, ?, 'application/octet-stream', ?)",
@@ -226,7 +231,7 @@ impl SqliteDocStorage {
                     .bind(key)
                     .bind(data.len() as i64)
                     .bind(data)
-                    .bind(timestamp.unwrap_or_default())
+                    .bind(timestamp)
                     .execute(&mut *txn)
                     .await?;
                 }

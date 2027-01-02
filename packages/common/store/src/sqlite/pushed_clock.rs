@@ -107,14 +107,14 @@ pub(super) async fn read_pushed_clock(
     peer: &str,
     doc_id: &str,
 ) -> StoreResult<Option<NaiveDateTime>> {
-    let clock: Option<NaiveDateTime> =
-        sqlx::query("SELECT pushed_clock FROM peer_clocks WHERE peer = $1 AND doc_id = $2")
-            .bind(peer)
-            .bind(doc_id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .map(|row| row.try_get(0))
-            .transpose()?;
+    let clock = sqlx::query("SELECT pushed_clock FROM peer_clocks WHERE peer = $1 AND doc_id = $2")
+        .bind(peer)
+        .bind(doc_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .map(|row| super::decode_opt_sqlite_timestamp(&row, 0))
+        .transpose()?
+        .flatten();
     Ok(pushed_or_none(clock))
 }
 
@@ -212,7 +212,7 @@ pub(super) async fn advance_on_tx(
                 .bind(doc_id)
                 .fetch_optional(&mut **tx)
                 .await?
-                .map(|row| row.try_get(0))
+                .map(|row| super::decode_sqlite_timestamp(&row, 0))
                 .transpose()?;
         let mut behind = Vec::new();
         if doc_clock.is_some_and(|clock| pushed.is_none_or(|p| p < clock)) {
@@ -234,7 +234,7 @@ pub(super) async fn advance_on_tx(
         push_in(&mut qb, chunk);
         for row in qb.build().fetch_all(&mut **tx).await? {
             let doc_id: String = row.try_get(0)?;
-            let clock: Option<NaiveDateTime> = row.try_get(1)?;
+            let clock = super::decode_opt_sqlite_timestamp(&row, 1)?;
             pushed_map.insert(doc_id, pushed_or_none(clock));
         }
     }
@@ -246,7 +246,7 @@ pub(super) async fn advance_on_tx(
         push_in(&mut qb, chunk);
         for row in qb.build().fetch_all(&mut **tx).await? {
             let doc_id: String = row.try_get(0)?;
-            let ts: NaiveDateTime = row.try_get(1)?;
+            let ts = super::decode_sqlite_timestamp(&row, 1)?;
             clock_map.insert(doc_id, ts);
         }
     }
@@ -449,7 +449,7 @@ async fn held_on_tx(
     // Compare decoded times in Rust: SQLite orders every INTEGER before every TEXT.
     let mut newer_meta = Vec::new();
     for row in &meta_rows {
-        let ts: NaiveDateTime = row.try_get("ts")?;
+        let ts = super::decode_sqlite_timestamp(row, "ts")?;
         if pushed.is_none_or(|clock| ts > clock) {
             let kind: i64 = row.try_get("kind")?;
             let rowid: i64 = row.try_get("rowid")?;

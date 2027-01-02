@@ -569,8 +569,28 @@ impl AuthCoordinator {
 
     /// A request answered `401`. Editing continues and pending updates stay queued.
     pub fn on_session_expired(&mut self, scope: &AccountScope) -> bool {
+        self.on_session_expired_inner(scope, None)
+    }
+
+    /// A request from `expected_epoch` answered `401`. Ignores stale errors after a newer sign-in.
+    pub fn on_session_expired_for_epoch(
+        &mut self,
+        scope: &AccountScope,
+        expected_epoch: u64,
+    ) -> bool {
+        self.on_session_expired_inner(scope, Some(expected_epoch))
+    }
+
+    fn on_session_expired_inner(
+        &mut self,
+        scope: &AccountScope,
+        expected_epoch: Option<u64>,
+    ) -> bool {
         match self.accounts.get_mut(scope) {
-            Some(account) if account.access == AccountAccess::Active => {
+            Some(account)
+                if account.access == AccountAccess::Active
+                    && expected_epoch.is_none_or(|epoch| account.session_epoch == Some(epoch)) =>
+            {
                 account.access = AccountAccess::ReauthRequired;
                 true
             }
@@ -585,6 +605,29 @@ impl AuthCoordinator {
         scope: &AccountScope,
         workspace_id: Option<&str>,
     ) -> Vec<AuthEffect> {
+        self.on_permission_revoked_inner(scope, workspace_id, None)
+    }
+
+    /// The server revoked access during `expected_epoch`. Ignores stale revocations after a newer
+    /// sign-in or sign-out.
+    pub fn on_permission_revoked_for_epoch(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: Option<&str>,
+        expected_epoch: u64,
+    ) -> Vec<AuthEffect> {
+        self.on_permission_revoked_inner(scope, workspace_id, Some(expected_epoch))
+    }
+
+    fn on_permission_revoked_inner(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: Option<&str>,
+        expected_epoch: Option<u64>,
+    ) -> Vec<AuthEffect> {
+        if expected_epoch.is_some_and(|epoch| self.session_epoch(scope) != Some(epoch)) {
+            return Vec::new();
+        }
         self.seal(scope, workspace_id);
         let workspace_id = workspace_id.map(str::to_string);
         vec![
@@ -597,6 +640,21 @@ impl AuthCoordinator {
                 workspace_id,
             },
         ]
+    }
+
+    /// Seal `scope` (or one workspace of it) only if `expected_epoch` still matches the active
+    /// sign-in epoch. Returns `false` when the error is from an older sign-in or signed-out state.
+    pub fn seal_for_epoch(
+        &mut self,
+        scope: &AccountScope,
+        workspace_id: Option<&str>,
+        expected_epoch: u64,
+    ) -> bool {
+        if self.session_epoch(scope) != Some(expected_epoch) {
+            return false;
+        }
+        self.seal(scope, workspace_id);
+        true
     }
 
     /// Lift a seal after the server granted access again and the host reconciled the data.
@@ -2215,5 +2273,97 @@ mod tests {
         let mut restarted = AuthCoordinator::new();
         assert!(block_on(restarted.restore(&mut vault)).unwrap().is_empty());
         assert_eq!(restarted.access(&alice), AccountAccess::ReauthRequired);
+    }
+
+    #[test]
+    fn epoch_gated_auth_errors_ignore_stale_sign_in_and_apply_to_current_sign_in() {
+        #[derive(Clone, Copy)]
+        enum Kind {
+            SessionExpired,
+            AccountDeleted,
+            PermissionRevokedAccount,
+            PermissionRevokedWorkspace,
+        }
+
+        for kind in [
+            Kind::SessionExpired,
+            Kind::AccountDeleted,
+            Kind::PermissionRevokedAccount,
+            Kind::PermissionRevokedWorkspace,
+        ] {
+            let alice = scope("alice");
+            let mut auth = AuthCoordinator::new();
+            let mut vault = MemoryVault::default();
+            let mut port = ScriptedSessionPort::default();
+
+            block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-1", "a-1", "r-1")))
+                .unwrap();
+            let ep1 = auth.session_epoch(&alice).unwrap();
+
+            let out = block_on(auth.sign_out(&mut vault, &mut port, &alice, 0, None)).unwrap();
+            assert!(matches!(out, SignOutProgress::SignedOut { .. }));
+            assert_eq!(auth.session_epoch(&alice), None);
+
+            // Stale errors while signed out are also ignored.
+            assert!(!auth.on_session_expired_for_epoch(&alice, ep1));
+            assert!(
+                auth.on_permission_revoked_for_epoch(&alice, None, ep1)
+                    .is_empty()
+            );
+            assert!(!auth.seal_for_epoch(&alice, None, ep1));
+
+            block_on(auth.complete_sign_in(&mut vault, grant("alice", "s-2", "a-2", "r-2")))
+                .unwrap();
+            let ep2 = auth.session_epoch(&alice).unwrap();
+            assert_ne!(ep2, ep1);
+            assert_eq!(auth.access(&alice), AccountAccess::Active);
+
+            // Replaying ep1 errors after re-sign-in is rejected and keeps Active.
+            match kind {
+                Kind::SessionExpired => {
+                    assert!(!auth.on_session_expired_for_epoch(&alice, ep1));
+                }
+                Kind::AccountDeleted => {
+                    assert!(!auth.seal_for_epoch(&alice, None, ep1));
+                }
+                Kind::PermissionRevokedAccount => {
+                    assert!(
+                        auth.on_permission_revoked_for_epoch(&alice, None, ep1)
+                            .is_empty()
+                    );
+                }
+                Kind::PermissionRevokedWorkspace => {
+                    assert!(
+                        auth.on_permission_revoked_for_epoch(&alice, Some("ws-1"), ep1)
+                            .is_empty()
+                    );
+                }
+            }
+            assert_eq!(auth.access(&alice), AccountAccess::Active);
+            assert_eq!(auth.workspace_access(&alice, "ws-1"), AccountAccess::Active);
+
+            // Same error for the current ep2 applies normally.
+            match kind {
+                Kind::SessionExpired => {
+                    assert!(auth.on_session_expired_for_epoch(&alice, ep2));
+                    assert_eq!(auth.access(&alice), AccountAccess::ReauthRequired);
+                }
+                Kind::AccountDeleted => {
+                    assert!(auth.seal_for_epoch(&alice, None, ep2));
+                    assert_eq!(auth.access(&alice), AccountAccess::Sealed);
+                }
+                Kind::PermissionRevokedAccount => {
+                    let effects = auth.on_permission_revoked_for_epoch(&alice, None, ep2);
+                    assert_eq!(effects.len(), 2);
+                    assert_eq!(auth.access(&alice), AccountAccess::Sealed);
+                }
+                Kind::PermissionRevokedWorkspace => {
+                    let effects = auth.on_permission_revoked_for_epoch(&alice, Some("ws-1"), ep2);
+                    assert_eq!(effects.len(), 2);
+                    assert_eq!(auth.access(&alice), AccountAccess::Active);
+                    assert_eq!(auth.workspace_access(&alice, "ws-1"), AccountAccess::Sealed);
+                }
+            }
+        }
     }
 }

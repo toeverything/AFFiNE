@@ -7,8 +7,9 @@ use y_octo::{
 };
 
 use super::{
-    DocClock, DocDiff, DocRecord, DocUpdate, SqliteDocStorage, live_read::is_tombstoned_on_tx,
-    millis_to_naive_utc, pushed_clock::CommittedRow,
+    DocClock, DocDiff, DocRecord, DocUpdate, SqliteDocStorage, decode_sqlite_timestamp,
+    delete_updates_matching_timestamps, live_read::is_tombstoned_on_tx, millis_to_naive_utc,
+    next_monotonic_clock, pushed_clock::CommittedRow,
 };
 use crate::error::{StoreError, StoreResult};
 
@@ -40,7 +41,7 @@ pub(super) fn merge_record(
     snapshot: Option<&DocRecord>,
     updates: &[DocUpdate],
 ) -> StoreResult<(Vec<u8>, NaiveDateTime)> {
-    let latest = updates.last().map(|u| u.timestamp);
+    let latest = updates.iter().map(|u| u.timestamp).max();
     let timestamp = latest.max(snapshot.map(|r| r.timestamp));
     let parts = snapshot.map(|r| r.bin.as_slice());
     let parts: Vec<&[u8]> = parts
@@ -57,14 +58,23 @@ fn row_to_doc_record(row: &sqlx::sqlite::SqliteRow) -> StoreResult<DocRecord> {
     Ok(DocRecord {
         doc_id: row.try_get("doc_id")?,
         bin: row.try_get("bin")?,
-        timestamp: row.try_get("timestamp")?,
+        timestamp: decode_sqlite_timestamp(row, "timestamp")?,
     })
+}
+
+fn sorted_updates(rows: &[sqlx::sqlite::SqliteRow]) -> StoreResult<(Vec<DocUpdate>, Vec<i64>)> {
+    let mut keyed: Vec<(DocUpdate, i64)> = rows
+        .iter()
+        .map(|row| Ok((row_to_doc_update(row)?, row.try_get(0)?)))
+        .collect::<StoreResult<_>>()?;
+    keyed.sort_by_key(|(u, rowid)| (u.timestamp, *rowid));
+    Ok(keyed.into_iter().unzip())
 }
 
 fn row_to_doc_update(row: &sqlx::sqlite::SqliteRow) -> StoreResult<DocUpdate> {
     Ok(DocUpdate {
         doc_id: row.try_get("doc_id")?,
-        timestamp: row.try_get("timestamp")?,
+        timestamp: decode_sqlite_timestamp(row, "timestamp")?,
         bin: row.try_get("bin")?,
     })
 }
@@ -302,7 +312,7 @@ impl SqliteDocStorage {
                 .fetch_optional(&mut **tx)
                 .await?
             {
-                states.insert(doc_id, Some(Some(row.try_get(0)?)));
+                states.insert(doc_id, Some(Some(decode_sqlite_timestamp(&row, 0)?)));
             }
         }
         for chunk in doc_ids.chunks(450).filter(|_| doc_ids.len() > 1) {
@@ -317,34 +327,28 @@ impl SqliteDocStorage {
             let qb = QueryBuilder::new("SELECT doc_id, timestamp FROM clocks WHERE doc_id");
             for row in push_in(qb, chunk).build().fetch_all(&mut **tx).await? {
                 if let Some(Some(clock)) = states.get_mut(row.try_get::<&str, _>(0)?) {
-                    *clock = Some(row.try_get(1)?);
+                    *clock = Some(decode_sqlite_timestamp(&row, 1)?);
                 }
             }
         }
 
         let mut rows = Vec::with_capacity(items.len());
-        let committed = items
-            .iter()
-            .map(|&(doc_id, update, item_ms)| {
-                let Some(Some(clock)) = states.get_mut(doc_id) else {
-                    return None;
-                };
-                let (prev_clock, base_ts) = (*clock, millis_to_naive_utc(item_ms));
-                let timestamp = match prev_clock {
-                    Some(clock_ts) if clock_ts >= base_ts => {
-                        clock_ts + chrono::Duration::milliseconds(1)
-                    }
-                    _ => base_ts,
-                };
-                *clock = Some(timestamp);
-                rows.push((doc_id, update, timestamp));
-                Some(CommittedRow {
-                    doc_id: doc_id.to_string(),
-                    prev_clock,
-                    timestamp,
-                })
-            })
-            .collect();
+        let mut committed = Vec::with_capacity(items.len());
+        for &(doc_id, update, item_ms) in items {
+            let Some(Some(clock)) = states.get_mut(doc_id) else {
+                committed.push(None);
+                continue;
+            };
+            let (prev_clock, base_ts) = (*clock, millis_to_naive_utc(item_ms));
+            let timestamp = next_monotonic_clock(prev_clock, base_ts)?;
+            *clock = Some(timestamp);
+            rows.push((doc_id, update, timestamp));
+            committed.push(Some(CommittedRow {
+                doc_id: doc_id.to_string(),
+                prev_clock,
+                timestamp,
+            }));
+        }
 
         if let [(doc_id, update, timestamp)] = rows[..] {
             sqlx::query("INSERT INTO updates (doc_id, data, created_at) VALUES ($1, $2, $3)")
@@ -355,7 +359,7 @@ impl SqliteDocStorage {
                 .await?;
             sqlx::query(
                 "INSERT INTO clocks (doc_id, timestamp) VALUES ($1, $2) \
-                 ON CONFLICT(doc_id) DO UPDATE SET timestamp = MAX(clocks.timestamp, excluded.timestamp);",
+                 ON CONFLICT(doc_id) DO UPDATE SET timestamp = excluded.timestamp;",
             )
             .bind(doc_id)
             .bind(timestamp)
@@ -388,7 +392,7 @@ impl SqliteDocStorage {
                 qb.push_values(chunk, |mut row, &(doc_id, timestamp)| {
                     row.push_bind(doc_id).push_bind(timestamp);
                 });
-                qb.push(" ON CONFLICT(doc_id) DO UPDATE SET timestamp = MAX(clocks.timestamp, excluded.timestamp)");
+                qb.push(" ON CONFLICT(doc_id) DO UPDATE SET timestamp = excluded.timestamp");
                 qb.build().execute(&mut **tx).await?;
                 let Some(peer) = create_for_peer else {
                     continue;
@@ -490,19 +494,12 @@ impl SqliteDocStorage {
         let snapshot = snapshot_row.as_ref().map(row_to_doc_record).transpose()?;
         let update_rows = sqlx::query(
             "SELECT rowid, doc_id, created_at AS timestamp, data AS bin \
-             FROM updates WHERE doc_id = ? ORDER BY created_at ASC",
+             FROM updates WHERE doc_id = ?",
         )
         .bind(doc_id)
         .fetch_all(&mut **read_tx)
         .await?;
-        let updates: Vec<DocUpdate> = update_rows
-            .iter()
-            .map(row_to_doc_update)
-            .collect::<StoreResult<_>>()?;
-        let rowids = update_rows
-            .iter()
-            .map(|row| row.try_get(0))
-            .collect::<Result<_, _>>()?;
+        let (updates, rowids) = sorted_updates(&update_rows)?;
         Ok((snapshot, updates, rowids))
     }
 
@@ -570,18 +567,26 @@ impl SqliteDocStorage {
     ) -> StoreResult<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let installed = if let Some(previous) = previous {
-            sqlx::query(
-                "UPDATE snapshots SET data = ?, updated_at = ? \
-                 WHERE doc_id = ? AND updated_at = ? AND data = ?",
-            )
-            .bind(&record.bin)
-            .bind(record.timestamp)
-            .bind(&record.doc_id)
-            .bind(previous.timestamp)
-            .bind(&previous.bin)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
+            let matched =
+                sqlx::query("SELECT updated_at FROM snapshots WHERE doc_id = ? AND data = ?")
+                    .bind(&record.doc_id)
+                    .bind(&previous.bin)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .map(|row| decode_sqlite_timestamp(&row, 0))
+                    .transpose()?
+                    == Some(previous.timestamp);
+            if matched {
+                sqlx::query("UPDATE snapshots SET data = ?, updated_at = ? WHERE doc_id = ?")
+                    .bind(&record.bin)
+                    .bind(record.timestamp)
+                    .bind(&record.doc_id)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+            } else {
+                0
+            }
         } else {
             sqlx::query(
                 "INSERT INTO snapshots (doc_id, data, updated_at) VALUES (?, ?, ?) \
@@ -596,22 +601,28 @@ impl SqliteDocStorage {
         };
         // A writer can delete a row and write a new row with the same rowid, time and length.
         // Thus also compare the first and last 64 bytes (all bytes of a row up to 128 bytes).
-        let current = sqlx::query(
+        let raw_current = sqlx::query(
             "SELECT rowid, created_at, length(data), substr(data, 1, 64), substr(data, -64) \
-             FROM updates WHERE doc_id = ? ORDER BY created_at ASC",
+             FROM updates WHERE doc_id = ?",
         )
         .bind(&record.doc_id)
         .fetch_all(&mut *tx)
         .await?;
-        if installed != 1 || current.len() != updates.len() {
+        if installed != 1 || raw_current.len() != updates.len() {
             return Ok(false);
         }
-        for ((row, update), &rowid) in current.iter().zip(updates).zip(rowids) {
+        let mut current: Vec<(NaiveDateTime, i64, &sqlx::sqlite::SqliteRow)> = raw_current
+            .iter()
+            .map(|row| Ok((decode_sqlite_timestamp(row, 1)?, row.try_get(0)?, row)))
+            .collect::<Result<_, sqlx::Error>>()?;
+        current.sort_by_key(|&(ts, rowid, _)| (ts, rowid));
+        for (((cur_ts, cur_rowid, row), update), &rowid) in current.iter().zip(updates).zip(rowids)
+        {
             let bin = update.bin.as_slice();
             let head = row.try_get::<Option<Vec<u8>>, _>(3)?.unwrap_or_default();
             let tail = row.try_get::<Option<Vec<u8>>, _>(4)?.unwrap_or_default();
-            if row.try_get::<i64, _>(0)? != rowid
-                || row.try_get::<NaiveDateTime, _>(1)? != update.timestamp
+            if *cur_rowid != rowid
+                || *cur_ts != update.timestamp
                 || i64::try_from(bin.len()).ok() != Some(row.try_get(2)?)
                 || head != bin[..bin.len().min(64)]
                 || tail != bin[bin.len().saturating_sub(64)..]
@@ -659,33 +670,16 @@ impl SqliteDocStorage {
         }))
     }
 
-    /// Upsert a document snapshot if its timestamp is at least as new as the stored row.
-    pub async fn set_doc_snapshot(&self, snapshot: &DocRecord) -> StoreResult<bool> {
-        let result = sqlx::query(
-            "INSERT INTO snapshots (doc_id, data, updated_at) VALUES ($1, $2, $3) \
-             ON CONFLICT(doc_id) DO UPDATE SET data = $2, updated_at = $3 \
-             WHERE updated_at <= $3;",
-        )
-        .bind(&snapshot.doc_id)
-        .bind(&snapshot.bin)
-        .bind(snapshot.timestamp)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(result.rows_affected() == 1)
-    }
-
-    /// Fetch all pending updates for `doc_id` ordered by `created_at`.
+    /// Fetch all pending updates for `doc_id` ordered chronologically by `created_at`.
     pub async fn get_doc_updates(&self, doc_id: &str) -> StoreResult<Vec<DocUpdate>> {
         let rows = sqlx::query(
-            "SELECT doc_id, created_at AS timestamp, data AS bin \
-             FROM updates WHERE doc_id = ? ORDER BY created_at",
+            "SELECT rowid, doc_id, created_at AS timestamp, data AS bin \
+             FROM updates WHERE doc_id = ?",
         )
         .bind(doc_id)
         .fetch_all(&self.pool)
         .await?;
-
-        rows.iter().map(row_to_doc_update).collect()
+        Ok(sorted_updates(&rows)?.0)
     }
 
     /// Delete updates whose `created_at` timestamps have been merged into a snapshot.
@@ -694,20 +688,7 @@ impl SqliteDocStorage {
         doc_id: &str,
         timestamps: &[NaiveDateTime],
     ) -> StoreResult<u32> {
-        if timestamps.is_empty() {
-            return Ok(0);
-        }
-        let mut qb = QueryBuilder::new("DELETE FROM updates WHERE doc_id = ");
-        qb.push_bind(doc_id);
-        qb.push(" AND created_at IN (");
-        let mut separated = qb.separated(", ");
-        for ts in timestamps {
-            separated.push_bind(*ts);
-        }
-        qb.push(");");
-
-        let result = qb.build().execute(&self.pool).await?;
-        Ok(result.rows_affected() as u32)
+        delete_updates_matching_timestamps(&self.pool, doc_id, timestamps).await
     }
 
     /// Delete a document across `updates`, `snapshots`, `clocks`, `indexer_sync`,
@@ -721,25 +702,20 @@ impl SqliteDocStorage {
 
     /// Fetch all document clocks, optionally filtered to those strictly after `after`.
     pub async fn get_doc_clocks(&self, after: Option<NaiveDateTime>) -> StoreResult<Vec<DocClock>> {
-        let rows = if let Some(after_ts) = after {
-            sqlx::query("SELECT doc_id, timestamp FROM clocks WHERE timestamp > $1")
-                .bind(after_ts)
-                .fetch_all(&self.pool)
-                .await?
-        } else {
-            sqlx::query("SELECT doc_id, timestamp FROM clocks")
-                .fetch_all(&self.pool)
-                .await?
-        };
-
-        rows.iter()
-            .map(|row| {
-                Ok(DocClock {
+        let rows = sqlx::query("SELECT doc_id, timestamp FROM clocks")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let timestamp = decode_sqlite_timestamp(row, "timestamp")?;
+            if after.is_none_or(|ts| timestamp > ts) {
+                out.push(DocClock {
                     doc_id: row.try_get("doc_id")?,
-                    timestamp: row.try_get("timestamp")?,
-                })
-            })
-            .collect()
+                    timestamp,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// List every document ID present in `snapshots`, `updates`, or `clocks`.
@@ -762,7 +738,7 @@ impl SqliteDocStorage {
         row.map(|r| {
             Ok(DocClock {
                 doc_id: r.try_get("doc_id")?,
-                timestamp: r.try_get("timestamp")?,
+                timestamp: decode_sqlite_timestamp(&r, "timestamp")?,
             })
         })
         .transpose()
@@ -1123,6 +1099,233 @@ mod tests {
                 assert_eq!(rows[0].bin, written_again, "{name}");
                 assert_eq!(snapshot, None, "{name}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn doc_clocks_snapshots_and_updates_compare_rfc3339_and_space_timestamps_chronologically()
+    {
+        let base = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_milli_opt(2, 0, 0, 500)
+            .unwrap();
+        let base_ms = crate::sqlite::naive_utc_to_millis(base);
+        // (case, stored SQL text, incoming timestamp, snapshot should overwrite)
+        let cases: [(&str, &str, NaiveDateTime, bool); 4] = [
+            (
+                "older rfc3339 T vs newer space",
+                "2026-12-10T01:00:00.000Z",
+                base,
+                true,
+            ),
+            (
+                "same second older subsec rfc3339 T vs newer subsec space",
+                "2026-12-10T02:00:00.123Z",
+                base,
+                true,
+            ),
+            (
+                "same second exact equal rfc3339 T vs space",
+                "2026-12-10T02:00:00.500Z",
+                base,
+                true,
+            ),
+            (
+                "newer rfc3339 T kept over older space",
+                "2026-12-10T03:00:00.000Z",
+                base,
+                false,
+            ),
+        ];
+
+        for (name, stored, incoming, should_overwrite) in cases {
+            let storage = open_memory().await;
+            sqlx::query("INSERT INTO clocks (doc_id, timestamp) VALUES ('doc-1', $1)")
+                .bind(stored)
+                .execute(&storage.pool)
+                .await
+                .unwrap();
+            let committed_ts = storage
+                .push_update("doc-1", [0u8, 0u8], base_ms)
+                .await
+                .unwrap();
+            let clock = storage.get_doc_clock("doc-1").await.unwrap().unwrap();
+            assert_eq!(clock.timestamp, committed_ts, "push_update clock: {name}");
+            assert!(clock.timestamp >= incoming, "clock monotonic: {name}");
+
+            // Snapshot upsert with legacy RFC 3339 updated_at.
+            sqlx::query(
+                "INSERT INTO snapshots (doc_id, data, updated_at) VALUES ('snap-1', $1, $2)",
+            )
+            .bind(&[0u8, 0u8][..])
+            .bind(stored)
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+            let updated = storage
+                .set_doc_snapshot(&DocRecord {
+                    doc_id: "snap-1".into(),
+                    bin: vec![1, 2, 3],
+                    timestamp: incoming,
+                })
+                .await
+                .unwrap();
+            assert_eq!(updated, should_overwrite, "set_doc_snapshot: {name}");
+            let snap = storage.get_doc_snapshot("snap-1").await.unwrap().unwrap();
+            if should_overwrite {
+                assert_eq!(snap.bin, vec![1, 2, 3], "snapshot bin: {name}");
+                assert_eq!(snap.timestamp, incoming, "snapshot ts: {name}");
+            } else {
+                assert_eq!(snap.bin, vec![0, 0], "snapshot kept: {name}");
+            }
+        }
+
+        // get_doc_clocks(after) and get_doc_updates chronological ordering across ' ' vs 'T'.
+        let storage = open_memory().await;
+        sqlx::query(
+            "INSERT INTO clocks (doc_id, timestamp) VALUES \
+             ('old-rfc', '2026-12-10T01:00:00.000Z'), \
+             ('new-space', '2026-12-10 03:00:00')",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        let after_clocks = storage.get_doc_clocks(Some(base)).await.unwrap();
+        assert_eq!(after_clocks.len(), 1);
+        assert_eq!(after_clocks[0].doc_id, "new-space");
+
+        sqlx::query(
+            "INSERT INTO updates (doc_id, created_at, data) VALUES \
+             ('u-1', '2026-12-10T01:00:00.000Z', X'0000'), \
+             ('u-1', '2026-12-10 02:00:00.500', X'0000')",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        let updates = storage.get_doc_updates("u-1").await.unwrap();
+        assert_eq!(updates.len(), 2);
+        assert!(updates[0].timestamp < updates[1].timestamp);
+        let merged = storage.get_doc_readonly("u-1").await.unwrap().unwrap();
+        assert_eq!(merged.timestamp, base);
+
+        // Legacy RFC 3339 / offset / integer-0 snapshots + updates must compact via get_doc()
+        // without ConcurrentModification, and mark_updates_merged must delete legacy rows.
+        for (case, snap_ts, update_ts) in [
+            (
+                "rfc3339 z",
+                "2026-12-10T01:00:00.000Z",
+                "2026-12-10T01:30:00.000Z",
+            ),
+            (
+                "rfc3339 offset",
+                "2026-12-10T03:00:00+02:00",
+                "2026-12-10T03:30:00+02:00",
+            ),
+            ("integer zero", "0", "2026-12-10T01:30:00.000Z"),
+        ] {
+            let s = open_memory().await;
+            let doc_a = DocOptions::from_identity(1, "c-1".into()).build();
+            doc_a
+                .get_or_create_text("t")
+                .unwrap()
+                .insert(0, "a")
+                .unwrap();
+            let bin_a = doc_a.encode_update_v1().unwrap();
+            let doc_b = DocOptions::from_identity(2, "c-1".into()).build();
+            doc_b
+                .get_or_create_text("t")
+                .unwrap()
+                .insert(0, "b")
+                .unwrap();
+            let bin_b = doc_b.encode_update_v1().unwrap();
+
+            sqlx::query(
+                "INSERT INTO snapshots (doc_id, data, updated_at) \
+                 VALUES ('c-1', $1, CASE WHEN $2 = '0' THEN 0 ELSE $2 END)",
+            )
+            .bind(&bin_a)
+            .bind(snap_ts)
+            .execute(&s.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO updates (doc_id, created_at, data) VALUES ('c-1', $1, $2)")
+                .bind(update_ts)
+                .bind(&bin_b)
+                .execute(&s.pool)
+                .await
+                .unwrap();
+
+            let compacted = s.get_doc("c-1").await.expect(case).expect(case);
+            assert!(s.get_doc_updates("c-1").await.unwrap().is_empty(), "{case}");
+            assert_eq!(
+                s.get_doc_snapshot("c-1").await.unwrap(),
+                Some(compacted),
+                "{case}"
+            );
+
+            // Also verify mark_updates_merged deletes legacy RFC 3339 / offset rows.
+            sqlx::query("INSERT INTO updates (doc_id, created_at, data) VALUES ('m-1', $1, $2)")
+                .bind(update_ts)
+                .bind(&bin_b)
+                .execute(&s.pool)
+                .await
+                .unwrap();
+            let pending = s.get_doc_updates("m-1").await.unwrap();
+            assert_eq!(pending.len(), 1, "{case}");
+            let removed = s
+                .mark_updates_merged("m-1", &[pending[0].timestamp])
+                .await
+                .unwrap();
+            assert_eq!(removed, 1, "{case}");
+            assert!(s.get_doc_updates("m-1").await.unwrap().is_empty(), "{case}");
+        }
+
+        // Same-instant dual-encoded rows: passing 1 timestamp must fail closed with
+        // ConcurrentModification and delete 0 rows; passing 2 timestamps deletes both.
+        for (case, enc_a, enc_b) in [
+            ("space vs Z", "2026-12-10 01:00:00", "2026-12-10T01:00:00Z"),
+            (
+                "offset vs Z",
+                "2026-12-10T03:00:00+02:00",
+                "2026-12-10T01:00:00Z",
+            ),
+            ("zero vs epoch Z", "0", "1970-01-01T00:00:00Z"),
+        ] {
+            let s = open_memory().await;
+            sqlx::query(
+                "INSERT INTO updates (doc_id, created_at, data) VALUES \
+                 ('dual-1', CASE WHEN $1 = '0' THEN 0 ELSE $1 END, X'0102'), \
+                 ('dual-1', $2, X'0304')",
+            )
+            .bind(enc_a)
+            .bind(enc_b)
+            .execute(&s.pool)
+            .await
+            .unwrap();
+            let pending = s.get_doc_updates("dual-1").await.unwrap();
+            assert_eq!(pending.len(), 2, "{case}");
+            assert_eq!(pending[0].timestamp, pending[1].timestamp, "{case}");
+
+            let err = s
+                .mark_updates_merged("dual-1", &[pending[0].timestamp])
+                .await
+                .unwrap_err();
+            assert!(matches!(err, StoreError::ConcurrentModification), "{case}");
+            assert_eq!(
+                s.get_doc_updates("dual-1").await.unwrap().len(),
+                2,
+                "{case}"
+            );
+
+            let deleted = s
+                .mark_updates_merged("dual-1", &[pending[0].timestamp, pending[1].timestamp])
+                .await
+                .unwrap();
+            assert_eq!(deleted, 2, "{case}");
+            assert!(
+                s.get_doc_updates("dual-1").await.unwrap().is_empty(),
+                "{case}"
+            );
         }
     }
 }

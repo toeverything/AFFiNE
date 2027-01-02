@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use chrono::NaiveDateTime;
 use sqlx::{QueryBuilder, Row, Sqlite};
 
 use super::{
@@ -272,8 +271,8 @@ impl SqliteDocStorage {
         .bind(peer)
         .fetch_one(&mut *tx)
         .await?;
-        let head: Option<NaiveDateTime> = row.try_get("head")?;
-        let pushed: Option<NaiveDateTime> = row.try_get("pushed_clock")?;
+        let head = super::decode_opt_sqlite_timestamp(&row, "head")?;
+        let pushed = super::decode_opt_sqlite_timestamp(&row, "pushed_clock")?;
         let pending_create: Option<bool> = row.try_get("pending_create")?;
         if pending_create == Some(true)
             || head.is_some_and(|head| pushed.is_none_or(|clock| head > clock))

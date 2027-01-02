@@ -9,10 +9,42 @@ pub fn compute_blob_key(bytes: &[u8]) -> String {
 }
 
 /// Check a blob key against the SHA-256 digest of `bytes`. The key can be the padded 44-character
-/// form or the 43-character form without padding that older native builds wrote.
+/// base64url form, the 43-character unpadded base64url form that older native builds wrote, or the
+/// 64-character hexadecimal form (case-insensitive).
 pub fn matches_blob_sha256(key: &str, bytes: &[u8]) -> bool {
-    let canonical = compute_blob_key(bytes);
-    key == canonical || canonical.strip_suffix('=') == Some(key)
+    let digest = Sha256::digest(bytes);
+    match key.len() {
+        64 => matches_sha256_hex(key, &digest),
+        43 | 44 => {
+            let canonical = URL_SAFE.encode(digest);
+            key == canonical || canonical.strip_suffix('=') == Some(key)
+        }
+        _ => false,
+    }
+}
+
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn matches_sha256_hex(key: &str, digest: &[u8]) -> bool {
+    let raw = key.as_bytes();
+    if raw.len() != digest.len() * 2 {
+        return false;
+    }
+    raw.chunks_exact(2)
+        .zip(digest.iter().copied())
+        .all(|(pair, expected)| {
+            matches!(
+                (decode_hex_nibble(pair[0]), decode_hex_nibble(pair[1])),
+                (Some(hi), Some(lo)) if ((hi << 4) | lo) == expected
+            )
+        })
 }
 
 /// Compute the 64-character lowercase hexadecimal SHA-256 digest of `bytes`.
@@ -137,18 +169,43 @@ mod tests {
     }
 
     #[test]
-    fn blob_sha256_accepts_only_the_digest_with_or_without_padding() {
+    fn blob_sha256_accepts_base64url_and_hex_digests_only() {
         let bytes = b"abc";
-        let key = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0";
+        let b64 = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0";
+        let hex_lower = compute_sha256_hex(bytes);
+        let hex_upper = hex_lower.to_ascii_uppercase();
+        let hex_mixed: String = hex_lower
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let mut wrong_hex = hex_lower.clone();
+        wrong_hex.replace_range(0..1, "0");
+        let mut non_hex = hex_lower.clone();
+        non_hex.replace_range(0..1, "g");
         for (candidate, expected) in [
-            (key.to_string(), true),
-            (format!("{key}="), true),
-            (format!("{key}=="), false),
-            (format!("{key} "), false),
-            (format!("../{key}"), false),
-            (key.to_ascii_lowercase(), false),
-            (format!("{}1=", &key[..42]), false),
+            (b64.to_string(), true),
+            (format!("{b64}="), true),
+            (format!("{b64}=="), false),
+            (format!("{b64} "), false),
+            (format!("../{b64}"), false),
+            (b64.to_ascii_lowercase(), false),
+            (format!("{}1=", &b64[..42]), false),
             (compute_blob_key(b"other bytes"), false),
+            (hex_lower.clone(), true),
+            (hex_upper, true),
+            (hex_mixed, true),
+            (hex_lower[..63].to_string(), false),
+            (format!("{hex_lower}0"), false),
+            (wrong_hex, false),
+            (non_hex, false),
+            (compute_sha256_hex(b"other bytes"), false),
         ] {
             assert_eq!(
                 matches_blob_sha256(&candidate, bytes),

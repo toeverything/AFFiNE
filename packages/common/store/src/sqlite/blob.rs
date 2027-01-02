@@ -53,7 +53,7 @@ fn row_to_blob_record(r: &sqlx::sqlite::SqliteRow) -> StoreResult<BlobRecord> {
         data: r.try_get("data")?,
         mime: r.try_get("mime")?,
         size: r.try_get("size")?,
-        created_at: r.try_get("created_at")?,
+        created_at: super::decode_sqlite_timestamp(r, "created_at")?,
     })
 }
 
@@ -264,9 +264,7 @@ impl SqliteDocStorage {
                 .fetch_optional(&mut *tx)
                 .await?;
                 match row {
-                    Some(r) => r
-                        .try_get::<Option<NaiveDateTime>, _>("uploaded_at")?
-                        .is_some(),
+                    Some(r) => super::decode_opt_sqlite_timestamp(&r, "uploaded_at")?.is_some(),
                     None => false,
                 }
             } else {
@@ -439,23 +437,28 @@ impl SqliteDocStorage {
 
     /// List all non-deleted blobs ordered by `created_at DESC, key ASC`.
     pub async fn list_blobs(&self) -> StoreResult<Vec<ListedBlob>> {
-        let rows = sqlx::query(
-            "SELECT key, size, mime, created_at FROM blobs \
-             WHERE deleted_at IS NULL ORDER BY created_at DESC, key ASC;",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows =
+            sqlx::query("SELECT key, size, mime, created_at FROM blobs WHERE deleted_at IS NULL;")
+                .fetch_all(&self.pool)
+                .await?;
 
-        rows.iter()
+        let mut blobs: Vec<ListedBlob> = rows
+            .iter()
             .map(|r| {
                 Ok(ListedBlob {
                     key: r.try_get("key")?,
                     size: r.try_get("size")?,
                     mime: r.try_get("mime")?,
-                    created_at: r.try_get("created_at")?,
+                    created_at: super::decode_sqlite_timestamp(r, "created_at")?,
                 })
             })
-            .collect()
+            .collect::<StoreResult<_>>()?;
+        blobs.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        Ok(blobs)
     }
 
     /// List `(key, byte_size)` for all non-deleted blobs in one pass for initial catalog seeding.
@@ -551,7 +554,7 @@ impl SqliteDocStorage {
                 .await?;
 
         match row {
-            Some(r) => Ok(r.try_get("uploaded_at")?),
+            Some(r) => Ok(super::decode_opt_sqlite_timestamp(&r, "uploaded_at")?),
             None => Ok(None),
         }
     }

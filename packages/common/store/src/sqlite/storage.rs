@@ -1,8 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
 
+use chrono::NaiveDateTime;
 use sqlx::{
     Pool, QueryBuilder, Row,
     migrate::MigrateDatabase,
@@ -12,7 +13,7 @@ use sqlx::{
 };
 
 use super::{
-    DocRecord, DocUpdate,
+    DocRecord, DocUpdate, decode_sqlite_timestamp,
     migrations::{get_migrator, try_repair_migration_3_checksum},
 };
 use crate::error::StoreResult;
@@ -338,6 +339,31 @@ impl SqliteDocStorage {
 }
 
 impl SqliteDocStorage {
+    /// Upsert a document snapshot if its timestamp is at least as new as the stored row.
+    pub async fn set_doc_snapshot(&self, snapshot: &DocRecord) -> StoreResult<bool> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let existing = sqlx::query("SELECT updated_at FROM snapshots WHERE doc_id = $1")
+            .bind(&snapshot.doc_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|row| decode_sqlite_timestamp(&row, 0))
+            .transpose()?;
+        if existing.is_some_and(|current| snapshot.timestamp < current) {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO snapshots (doc_id, data, updated_at) VALUES ($1, $2, $3) \
+             ON CONFLICT(doc_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at;",
+        )
+        .bind(&snapshot.doc_id)
+        .bind(&snapshot.bin)
+        .bind(snapshot.timestamp)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Upsert many document snapshots in one `BEGIN IMMEDIATE` transaction.
     ///
     /// Each row keeps the [`Self::set_doc_snapshot`] rule and the input order. Thus a repeated
@@ -351,7 +377,38 @@ impl SqliteDocStorage {
         }
         let mut written = 0;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for chunk in snapshots.chunks(SNAPSHOT_UPSERT_CHUNK) {
+        let unique_ids: Vec<&str> = snapshots
+            .iter()
+            .map(|r| r.doc_id.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut existing: HashMap<String, NaiveDateTime> = HashMap::new();
+        for chunk in unique_ids.chunks(450) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT doc_id, updated_at FROM snapshots WHERE doc_id IN (",
+            );
+            let mut separated = qb.separated(", ");
+            for id in chunk {
+                separated.push_bind(*id);
+            }
+            qb.push(")");
+            for row in qb.build().fetch_all(&mut *tx).await? {
+                existing.insert(row.try_get(0)?, decode_sqlite_timestamp(&row, 1)?);
+            }
+        }
+        let mut winning: Vec<&DocRecord> = Vec::new();
+        for record in snapshots {
+            if existing
+                .get(record.doc_id.as_str())
+                .is_none_or(|&current| record.timestamp >= current)
+            {
+                existing.insert(record.doc_id.clone(), record.timestamp);
+                winning.push(record);
+                written += 1;
+            }
+        }
+        for chunk in winning.chunks(SNAPSHOT_UPSERT_CHUNK) {
             let mut qb =
                 QueryBuilder::<Sqlite>::new("INSERT INTO snapshots (doc_id, data, updated_at) ");
             qb.push_values(chunk, |mut b, record| {
@@ -361,11 +418,9 @@ impl SqliteDocStorage {
             });
             qb.push(
                 " ON CONFLICT(doc_id) DO UPDATE SET \
-                   data = excluded.data, updated_at = excluded.updated_at \
-                 WHERE snapshots.updated_at <= excluded.updated_at",
+                   data = excluded.data, updated_at = excluded.updated_at",
             );
-            let result = qb.build().execute(&mut *tx).await?;
-            written += result.rows_affected() as usize;
+            qb.build().execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(written)
@@ -434,7 +489,7 @@ impl SqliteDocStorage {
             push_key_list(&mut qb, chunk);
             for row in qb.build().fetch_all(&mut *tx).await? {
                 let doc_id: String = row.try_get("doc_id")?;
-                let timestamp: chrono::NaiveDateTime = row.try_get("timestamp")?;
+                let timestamp = decode_sqlite_timestamp(&row, "timestamp")?;
                 let clock = clocks.entry(doc_id).or_insert(timestamp);
                 *clock = (*clock).max(timestamp);
             }
@@ -534,27 +589,32 @@ impl DocParts {
             let record = DocRecord {
                 doc_id: row.try_get("doc_id")?,
                 bin: row.try_get("bin")?,
-                timestamp: row.try_get("timestamp")?,
+                timestamp: decode_sqlite_timestamp(&row, "timestamp")?,
             };
             self.snapshots.insert(record.doc_id.clone(), record);
         }
         let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT doc_id, created_at AS timestamp, data AS bin FROM updates WHERE doc_id",
+            "SELECT rowid, doc_id, created_at AS timestamp, data AS bin FROM updates WHERE doc_id",
         );
         push_key_list(&mut qb, chunk);
-        qb.push(" ORDER BY doc_id ASC, created_at ASC, rowid ASC");
+        let mut keyed: BTreeMap<String, Vec<(NaiveDateTime, i64, DocUpdate)>> = BTreeMap::new();
         for row in qb.build().fetch_all(&mut *conn).await? {
+            let rowid: i64 = row.try_get(0)?;
+            let timestamp = decode_sqlite_timestamp(&row, "timestamp")?;
             let update = DocUpdate {
                 doc_id: row.try_get("doc_id")?,
-                timestamp: row.try_get("timestamp")?,
+                timestamp,
                 bin: row.try_get("bin")?,
             };
-            match self.updates.get_mut(&update.doc_id) {
-                Some(list) => list.push(update),
-                None => {
-                    self.updates.insert(update.doc_id.clone(), vec![update]);
-                }
-            }
+            keyed
+                .entry(update.doc_id.clone())
+                .or_default()
+                .push((timestamp, rowid, update));
+        }
+        for (doc_id, mut list) in keyed {
+            list.sort_by_key(|(ts, rowid, _)| (*ts, *rowid));
+            let sorted = list.into_iter().map(|(_, _, u)| u).collect();
+            self.updates.insert(doc_id, sorted);
         }
         Ok(())
     }
@@ -1523,6 +1583,63 @@ mod tests {
             storage.list_doc_ids_with_prefix("").await?,
             storage.list_doc_ids().await?
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_doc_snapshots_batch_compares_rfc3339_and_space_timestamps_chronologically()
+    -> StoreResult<()> {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await?;
+        sqlx::query(
+            "INSERT INTO snapshots (doc_id, data, updated_at) VALUES \
+             ('older-rfc', X'0000', '2026-12-10T01:00:00.000Z'), \
+             ('newer-rfc', X'0000', '2026-12-10T03:00:00.000Z')",
+        )
+        .execute(&storage.pool)
+        .await?;
+        let mid = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_opt(2, 0, 0)
+            .unwrap();
+        let written = storage
+            .set_doc_snapshots_batch(&[
+                DocRecord {
+                    doc_id: "older-rfc".into(),
+                    bin: vec![1, 2],
+                    timestamp: mid,
+                },
+                DocRecord {
+                    doc_id: "newer-rfc".into(),
+                    bin: vec![3, 4],
+                    timestamp: mid,
+                },
+            ])
+            .await?;
+        assert_eq!(written, 1);
+        assert_eq!(
+            storage.get_doc_snapshot("older-rfc").await?.unwrap().bin,
+            vec![1, 2]
+        );
+        assert_eq!(
+            storage.get_doc_snapshot("newer-rfc").await?.unwrap().bin,
+            vec![0, 0]
+        );
+
+        // Mixed ' ' vs 'T' updates must merge identically between get_docs_readonly_batch and get_doc_readonly.
+        sqlx::query(
+            "INSERT INTO updates (doc_id, created_at, data) VALUES \
+             ('mix-1', '2026-12-10T01:00:00.000Z', X'0000'), \
+             ('mix-1', '2026-12-10 02:00:00', X'0000')",
+        )
+        .execute(&storage.pool)
+        .await?;
+        let single = storage.get_doc_readonly("mix-1").await?.unwrap();
+        let batch = storage
+            .get_docs_readonly_batch(&["mix-1".to_string(), "older-rfc".to_string()])
+            .await?;
+        assert_eq!(batch.get("mix-1"), Some(&single));
+        assert_eq!(single.timestamp, mid);
         Ok(())
     }
 }

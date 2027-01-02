@@ -166,6 +166,8 @@ impl LiveDocReader {
         }
         loop {
             let idle = self.0.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
             if self.0.state().busy == 0 {
                 break;
             }
@@ -748,6 +750,43 @@ mod tests {
         assert!(leases[0].read_all_docs().is_err());
         runtime.block_on(store.close());
         runtime.block_on(next.close());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn close_enables_idle_notification_before_checking_busy_across_concurrent_drops() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("affine-live-close-notify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = runtime
+            .block_on(SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws"))
+            .unwrap();
+        let path = store.storage().path().to_owned();
+
+        for _ in 0..64 {
+            let reader = LiveDocReader::new(&path, 2_000, runtime.handle().clone());
+            let busy = BusyReader::new(&reader.0);
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let drop_start = start.clone();
+            let dropper = std::thread::spawn(move || {
+                drop_start.wait();
+                drop(busy);
+            });
+            let close_reader = reader.clone();
+            let closer = runtime.spawn(async move {
+                start.wait();
+                close_reader.close().await;
+            });
+            runtime.block_on(closer).unwrap();
+            dropper.join().unwrap();
+            assert_eq!(reader.0.state().busy, 0);
+        }
+        runtime.block_on(store.close());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

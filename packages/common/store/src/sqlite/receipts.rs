@@ -362,7 +362,10 @@ async fn read_doc_states<'d>(
         qb.push_bind(peer);
         push_doc_ids(&mut qb, chunk);
         for row in qb.build().fetch_all(&mut *conn).await? {
-            pushed.insert(row.try_get(0)?, non_epoch_pushed(row.try_get(1)?));
+            pushed.insert(
+                row.try_get(0)?,
+                non_epoch_pushed(super::decode_opt_sqlite_timestamp(&row, 1)?),
+            );
         }
     }
     let states = doc_ids
