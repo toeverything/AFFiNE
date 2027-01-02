@@ -18,6 +18,8 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         if self.session.space_id() != ws_id
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
             || !state.can_edit_doc_properties(ws_id, doc_id)
             || !matches!(width, "standard" | "fullWidth")
         {
@@ -41,6 +43,8 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         if self.session.space_id() != ws_id
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
             || !state.can_edit_doc_properties(ws_id, doc_id)
             || !matches!(theme, "system" | "light" | "dark")
         {
@@ -62,7 +66,11 @@ impl MobileWorkspaceBridge {
         is_template: bool,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if self.session.space_id() != ws_id || !state.can_edit_doc_properties(ws_id, doc_id) {
+        if self.session.space_id() != ws_id
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
+            || !state.can_edit_doc_properties(ws_id, doc_id)
+        {
             return Ok(false);
         }
         let changed = self
@@ -84,7 +92,11 @@ impl MobileWorkspaceBridge {
         date: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if self.session.space_id() != ws_id || !state.can_edit_doc_properties(ws_id, doc_id) {
+        if self.session.space_id() != ws_id
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
+            || !state.can_edit_doc_properties(ws_id, doc_id)
+        {
             return Ok(false);
         }
         self.session.set_doc_journal_date(doc_id, date, now_ms)?;

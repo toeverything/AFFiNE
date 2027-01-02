@@ -159,7 +159,9 @@ fn snapshot() -> PageSnapshot {
 fn markdown_escapes_literals_and_preserves_document_blocks_and_available_image_bytes() {
     let mut blobs = BlobMap::default();
     blobs.insert("image".into(), Arc::new(b"\x89PNG\r\n\x1a\n".to_vec()));
-    let actual = super::markdown::document(&snapshot(), &blobs).expect("document Markdown");
+    let actual =
+        super::markdown::document(&snapshot(), &blobs, &super::ExportDocContext::default())
+            .expect("document Markdown");
     for expected in [
         r"# Spec \#1",
         "## Scope",
@@ -272,13 +274,13 @@ fn table_cells_survive_gfm_parsing_with_pipes_links_formulas_and_line_endings() 
     let cases = [
         ("`a|b`", "`a|b`", Some(("a|b", true, None))),
         (r"`a\\|b`", r"`a\\|b`", Some((r"a\\|b", true, None))),
-        (r"`a\|b`", r"<code>a\\|b</code>", None),
+        (r"`a\|b`", r"<code>a&#92;&#124;b</code>", None),
         (
             "[x|y](https://example.com/a|b)",
             "[x|y](https://example.com/a%7Cb)",
             Some(("x|y", false, Some("https://example.com/a%7Cb"))),
         ),
-        (r"$$|x|+\|y\|$$", r"$$|x|+\Vert y\Vert $$", None),
+        (r"$$|x|+\|y\|$$", r"$|x|+\Vert y\Vert $", None),
         (r"a\|b", r"a\\|b", None),
         ("a\r\nb\rc\nd", "a<br>b<br>c<br>d", None),
         ("`a|b\r\nc|d`", "`a|b`<br>`c|d`", None),
@@ -564,11 +566,16 @@ fn markdown_and_print_export_database_attachment_embeds_and_surface_ref() {
         ),
     ];
 
-    let md_bytes = document_bytes(
+    let mut export_ctx = super::ExportDocContext::default();
+    export_ctx
+        .doc_titles
+        .insert("doc-synced-2".into(), "Synced Spec".into());
+    let md_bytes = super::document_bytes_with_context(
         document.clone(),
         DocMode::Page,
         ExportFormat::Markdown,
         None,
+        &export_ctx,
     )
     .expect("Markdown bytes");
     let markdown = String::from_utf8(md_bytes).expect("UTF-8 Markdown");
@@ -579,7 +586,7 @@ fn markdown_and_print_export_database_attachment_embeds_and_surface_ref() {
         r"| Ship \| Fix | Done | \$1,234\.50 | Mobile, Export |",
         r"spec\.pdf",
         "Linked Architecture",
-        r"doc\-synced\-2",
+        "Synced Spec",
         "Overview Frame",
     ] {
         assert!(
@@ -587,14 +594,24 @@ fn markdown_and_print_export_database_attachment_embeds_and_surface_ref() {
             "Expected {expected:?} in {markdown:?}"
         );
     }
+    assert!(
+        !markdown.contains("doc-synced-2") && !markdown.contains(r"doc\-synced\-2"),
+        "Raw UUID must not leak into Markdown export: {markdown:?}"
+    );
     assert_eq!(
         markdown.matches(r"Ship \| Fix").count(),
         1,
         "Database child row block must not be duplicated after the table: {markdown:?}"
     );
 
-    let print_bytes =
-        document_bytes(document, DocMode::Page, ExportFormat::Pdf, None).expect("print payload");
+    let print_bytes = super::document_bytes_with_context(
+        document,
+        DocMode::Page,
+        ExportFormat::Pdf,
+        None,
+        &export_ctx,
+    )
+    .expect("print payload");
     let payload: serde_json::Value = serde_json::from_slice(&print_bytes).expect("print JSON");
     let rows = payload["paragraphs"].as_array().expect("paragraphs");
     let texts: Vec<_> = rows.iter().filter_map(|row| row["text"].as_str()).collect();
@@ -604,7 +621,7 @@ fn markdown_and_print_export_database_attachment_embeds_and_surface_ref() {
         "Ship | Fix  |  Done  |  $1,234.50  |  Mobile, Export",
         "spec.pdf",
         "Linked Architecture",
-        "doc-synced-2",
+        "Synced Spec",
         "Overview Frame",
     ] {
         assert!(
@@ -612,9 +629,171 @@ fn markdown_and_print_export_database_attachment_embeds_and_surface_ref() {
             "Expected {expected:?} in print texts {texts:?}"
         );
     }
+    assert!(
+        !texts.contains(&"doc-synced-2"),
+        "Raw UUID must not leak into print export: {texts:?}"
+    );
     assert_eq!(
         texts.iter().filter(|t| t.contains("Ship | Fix")).count(),
         1,
         "Database child row block must not be duplicated in print payload: {texts:?}"
+    );
+}
+
+#[test]
+fn markdown_html_code_escaping_callout_emoji_underline_reference_embed_and_inline_latex() {
+    use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+
+    let mut page = PageDocSession::new("doc-exp", 1).unwrap();
+    page.add_block(
+        "root",
+        BlockSpec::Page {
+            title: "Spec #1".into(),
+        },
+        None,
+        None,
+        1,
+    )
+    .unwrap();
+    page.add_block(
+        "note",
+        BlockSpec::Note { xywh: None },
+        Some("root"),
+        None,
+        1,
+    )
+    .unwrap();
+    affine_client::links::append_linked_doc(&mut page, "note", "doc-target-99", "p-ref", 2)
+        .unwrap()
+        .unwrap();
+    let ref_paragraph = page
+        .read_page_snapshot()
+        .unwrap()
+        .root
+        .unwrap()
+        .children
+        .into_iter()
+        .find_map(|note_node| {
+            note_node
+                .children
+                .into_iter()
+                .find(|child| child.id == "p-ref")
+        })
+        .expect("reference paragraph");
+
+    let mut document = snapshot();
+    let table = TableData {
+        rows: vec![TableRow {
+            row_id: "r0".into(),
+            order: "a0".into(),
+            background_color: None,
+        }],
+        columns: vec![TableColumn {
+            column_id: "c0".into(),
+            order: "a0".into(),
+            width: None,
+            background_color: None,
+        }],
+        cells: [(
+            ("r0".into(), "c0".into()),
+            TableCell {
+                text: RichText {
+                    plain: String::new(),
+                    delta: parse_inline_markdown(r#"`<script>[a](b)*c*\|d_e_&"x"</script>`"#),
+                },
+            },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let mut underline_delta = playground::clipboard::Slice::from_html("<p><u>under</u></p>")
+        .expect("html slice")
+        .content[0]
+        .delta();
+    underline_delta.extend(parse_inline_markdown(" $$a^2+b^2$$"));
+    let inline_marks = RichText {
+        plain: String::new(),
+        delta: underline_delta,
+    };
+    document.root.as_mut().expect("root").children = vec![
+        node(BlockContent::Table(table), vec![]),
+        node(
+            BlockContent::Callout {
+                icon: "💡".into(),
+                background_color: Default::default(),
+                text: rich("Remember this"),
+            },
+            vec![],
+        ),
+        paragraph(ParagraphType::Text, inline_marks),
+        ref_paragraph,
+        node(
+            BlockContent::EmbedLinkedDoc {
+                page_id: "uuid-unknown-1234".into(),
+                style: "horizontal".into(),
+                caption: String::new(),
+            },
+            vec![],
+        ),
+    ];
+
+    let mut ctx = super::ExportDocContext::default();
+    ctx.doc_titles
+        .insert("doc-target-99".into(), "Target Spec".into());
+    ctx.workspace = Some(("https://app.affine.pro".into(), "ws-1".into()));
+
+    let bytes = super::document_bytes_with_context(
+        document.clone(),
+        DocMode::Page,
+        ExportFormat::Markdown,
+        None,
+        &ctx,
+    )
+    .expect("Markdown bytes");
+    let md = String::from_utf8(bytes).expect("UTF-8");
+    // #3655: HTML entity escaping in <code> prevents XSS and preserves backslashes/emphasis chars
+    assert!(
+        md.contains(
+            "<code>&lt;script&gt;&#91;a&#93;(b)&#42;c&#42;&#92;&#124;d&#95;e&#95;&amp;&quot;x&quot;&lt;/script&gt;</code>"
+        ),
+        "Expected HTML-escaped <code> in {md:?}"
+    );
+    assert!(!md.contains("<script>"), "Raw <script> leaked: {md:?}");
+    // #1064: Callout preserves emoji
+    assert!(
+        md.contains("> [!NOTE]\n> 💡 Remember this"),
+        "Expected callout emoji in {md:?}"
+    );
+    // #1067: underline + reference
+    assert!(md.contains("<u>under</u>"), "Expected underline in {md:?}");
+    assert!(
+        md.contains("[Target Spec](https://app.affine.pro/workspace/ws-1/doc-target-99)"),
+        "Expected inline reference link in {md:?}"
+    );
+    // #1071: inline LaTeX uses $...$ instead of $$...$$
+    assert!(md.contains("$a^2+b^2$"), "Expected inline $...$ in {md:?}");
+    assert!(
+        !md.contains("$$a^2+b^2$$"),
+        "Inline LaTeX must not use $$...$$: {md:?}"
+    );
+    // #1066: unknown embed falls back to Untitled link instead of raw UUID label
+    assert!(
+        md.contains("[Untitled](https://app.affine.pro/workspace/ws-1/uuid-unknown-1234)"),
+        "Expected Untitled link fallback in {md:?}"
+    );
+    // Print export resolves inline @reference titles via ctx instead of "Untitled".
+    let print_bytes =
+        super::document_bytes_with_context(document, DocMode::Page, ExportFormat::Pdf, None, &ctx)
+            .expect("print bytes");
+    let print_json: serde_json::Value = serde_json::from_slice(&print_bytes).expect("print json");
+    let print_texts: Vec<&str> = print_json["paragraphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["text"].as_str())
+        .collect();
+    assert!(
+        print_texts.iter().any(|t| t.contains("Target Spec")),
+        "Expected resolved inline reference title in print export: {print_texts:?}"
     );
 }

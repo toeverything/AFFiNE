@@ -63,11 +63,15 @@ impl PreparedMedia {
                 })
                 .ok()?;
             page.stop_capturing().ok()?;
+            let update_v1 = match commit {
+                Some(commit) => commit.update,
+                None => page.encode_update_v1().ok()?,
+            };
             return Some(InsertedMediaBlock {
                 block_id: target.to_owned(),
                 parent_id: parent.id.clone(),
                 blob: record.clone(),
-                update_v1: commit.map_or_else(Vec::new, |commit| commit.update),
+                update_v1,
             });
         }
         let root_id = root.id.as_str();
@@ -81,13 +85,15 @@ impl PreparedMedia {
                 Ok(())
             })
             .ok()?;
+        let update_v1 = match commit {
+            Some(commit) => commit.update,
+            None => page.encode_update_v1().ok()?,
+        };
         Some(InsertedMediaBlock {
             block_id: block_id.to_owned(),
             parent_id: note_id,
             blob: record.clone(),
-            update_v1: commit
-                .map(|commit| commit.update)
-                .unwrap_or_else(|| page.encode_update_v1().unwrap_or_default()),
+            update_v1,
         })
     }
 }

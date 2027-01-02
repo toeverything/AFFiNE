@@ -170,6 +170,24 @@ pub(in crate::views) fn render_menu(
     list
 }
 
+/// Title of a duplicated document, matching JS `0.27.5` `getDuplicatedDocTitle`:
+/// a trailing `(n)` becomes `(n+1)`, and any other title gets `(1)`.
+pub(crate) fn duplicated_doc_title(title: &str) -> String {
+    let numbered = title
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+        .filter(|(_, digits)| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    match numbered {
+        Some((base, digits)) => {
+            let next = digits
+                .parse::<u64>()
+                .map_or(u64::MAX, |n| n.saturating_add(1));
+            format!("{base}({next})")
+        }
+        None => format!("{title}(1)"),
+    }
+}
+
 impl MobileShellView {
     pub(in crate::views) fn perform_explorer_menu_action(&mut self, id: &str, now: f64) -> bool {
         use blocksuite_playground_doc::{
@@ -221,40 +239,49 @@ impl MobileShellView {
                     });
                     return false;
                 }
-                let result = (|| {
+                let result: Result<bool, String> = (|| {
                     let ws = self.state.active_workspace();
-                    let mut doc = ws.doc(&doc_id)?.clone();
-                    let seed = try_random_client_id().ok()?;
+                    let Some(mut doc) = ws.doc(&doc_id).cloned() else {
+                        return Ok(false);
+                    };
+                    let seed = try_random_client_id().map_err(|err| err.to_string())?;
                     let id = format!("doc-{seed:x}");
                     if ws.doc(&id).is_some() || doc.trashed {
-                        return None;
+                        return Ok(false);
                     }
                     let bytes = if let Some(bytes) = ws.doc_crdt_updates().get(&doc_id) {
                         bytes.clone()
                     } else if let Some(bridge) = &self.workspace_bridge {
                         let mut bridge = bridge.lock().unwrap_or_else(|err| err.into_inner());
                         if bridge.session().space_id() != ws_id {
-                            return None;
+                            return Ok(false);
                         }
                         bridge
                             .session_mut()
                             .open_document(&doc_id)
-                            .ok()?
+                            .map_err(|err| err.to_string())?
                             .encode_update_v1()
-                            .ok()?
+                            .map_err(|err| err.to_string())?
                     } else {
-                        super::page_content::first_page_update(&ws_id, &doc)?
+                        let Some(bytes) = super::page_content::first_page_update(&ws_id, &doc)
+                        else {
+                            return Err("failed to build source document update".into());
+                        };
+                        bytes
                     };
-                    let mut copy = PageDocSession::new(&id, try_random_client_id().ok()?).ok()?;
-                    copy.apply_remote_update_v1(&bytes).ok()?;
-                    let snapshot = copy.read_page_snapshot().ok()?;
-                    let root = snapshot.root.as_ref()?;
+                    let mut copy = PageDocSession::new(
+                        &id,
+                        try_random_client_id().map_err(|err| err.to_string())?,
+                    )
+                    .map_err(|err| err.to_string())?;
+                    copy.apply_remote_update_v1(&bytes)
+                        .map_err(|err| err.to_string())?;
+                    let snapshot = copy.read_page_snapshot().map_err(|err| err.to_string())?;
+                    let Some(root) = snapshot.root.as_ref() else {
+                        return Err("missing root block in source document".into());
+                    };
                     let edges = extract_outbound_doc_refs(&snapshot);
-                    let locale = self.state.locale();
-                    let title = affine_i18n::mobile_shell_copy_doc_title(
-                        locale,
-                        &doc.display_title(locale),
-                    );
+                    let title = duplicated_doc_title(&doc.title);
                     let now_ms = self.doc_edit_time_ms(now);
                     let updated_ms = ws
                         .docs()
@@ -265,15 +292,14 @@ impl MobileShellView {
                         .saturating_add(1)
                         .max(now_ms);
                     copy.set_block_title_text(&root.id, &title, now_ms as u64)
-                        .ok()?;
+                        .map_err(|err| err.to_string())?;
                     if let Some(bridge) = &self.workspace_bridge {
                         let mut bridge = bridge.lock().unwrap_or_else(|err| err.into_inner());
                         return bridge
                             .duplicate_document(&mut self.state, &doc_id, &title, &copy, updated_ms)
-                            .ok()?
-                            .then_some(());
+                            .map_err(|err| err.to_string());
                     }
-                    let update = copy.encode_update_v1().ok()?;
+                    let update = copy.encode_update_v1().map_err(|err| err.to_string())?;
                     doc.id.clone_from(&id);
                     doc.title = title;
                     doc.updated_date_ms = Some(updated_ms);
@@ -281,7 +307,6 @@ impl MobileShellView {
                     doc.outgoing_edges = edges;
                     doc.is_favorite = false;
                     doc.journal_date = None;
-                    doc.tags.clear();
                     doc.clock = 1;
                     let ws = self.state.active_workspace_mut();
                     ws.link_graph
@@ -290,12 +315,19 @@ impl MobileShellView {
                     ws.doc_created_ms.insert(id.clone(), updated_ms);
                     ws.set_doc_crdt_update(&id, update);
                     ws.summary.doc_count = ws.active_doc_count();
-                    Some(())
+                    Ok(true)
                 })();
-                if result.is_some() {
-                    self.state.close_sheet(now);
+                match result {
+                    Ok(true) => {
+                        self.state.close_sheet(now);
+                        true
+                    }
+                    Ok(false) => false,
+                    Err(message) => {
+                        self.state.show_line_toast(message, now);
+                        false
+                    }
                 }
-                result.is_some()
             }
             _ => false,
         }
@@ -449,5 +481,25 @@ impl MobileShellView {
         self.state
             .navigate_target(NavTarget::Trash, Origin::Direct(DirectKind::AllDocs));
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duplicated_doc_title;
+
+    #[test]
+    fn duplicated_doc_title_matches_0_27_5_sequence_rules() {
+        for (input, expected) in [
+            ("", "(1)"),
+            ("Foo", "Foo(1)"),
+            ("Foo(1)", "Foo(2)"),
+            ("Foo(9)", "Foo(10)"),
+            ("Foo (bar)", "Foo (bar)(1)"),
+            ("Foo()", "Foo()(1)"),
+            ("Untitled", "Untitled(1)"),
+        ] {
+            assert_eq!(duplicated_doc_title(input), expected, "{input:?}");
+        }
     }
 }

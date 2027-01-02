@@ -25,14 +25,14 @@ pub(super) fn page_session(
     let mut ws = DocWorkspaceSession::new(ws_id, client_id).ok()?;
     let now_i64 = doc.updated_at_ms.max(1);
     let now_ms = now_i64 as u64;
-    let _ = ws.create_page(&doc.id, &doc.title, now_i64);
+    ws.create_page(&doc.id, &doc.title, now_i64).ok()?;
     let page = ws.ensure_page(&doc.id).ok()?;
     if let Some(update) = update {
         page.apply_remote_update_v1(update).ok()?;
         page.read_page_snapshot().ok()?.root?;
         page.rotate_client_id_if_required().ok()?;
     } else {
-        let _ = page.add_block(
+        page.add_block(
             "page-root",
             BlockSpec::Page {
                 title: doc.title.clone(),
@@ -40,16 +40,20 @@ pub(super) fn page_session(
             None,
             None,
             now_ms,
-        );
-        let _ = page.add_block(
+        )
+        .ok()?;
+        page.add_block(
             "note-root",
             BlockSpec::Note { xywh: None },
             Some("page-root"),
             None,
             now_ms,
-        );
-        let mut add = |id: &str, spec| {
-            let _ = page.add_block(id, spec, Some("note-root"), None, now_ms);
+        )
+        .ok()?;
+        let mut add = |id: &str, spec| -> Option<()> {
+            page.add_block(id, spec, Some("note-root"), None, now_ms)
+                .ok()?;
+            Some(())
         };
         if doc.blocks.is_empty() {
             add(
@@ -58,7 +62,7 @@ pub(super) fn page_session(
                     paragraph_type: ParagraphType::Text,
                     text: doc.body_preview.clone(),
                 },
-            );
+            )?;
         } else {
             for block in &doc.blocks {
                 match block {
@@ -68,7 +72,7 @@ pub(super) fn page_session(
                             paragraph_type: ParagraphType::Text,
                             text: text.clone(),
                         },
-                    ),
+                    )?,
                     MobileDocBlock::Image {
                         id,
                         blob_key,
@@ -87,7 +91,7 @@ pub(super) fn page_session(
                             xywh: None,
                             size: i64::try_from(*byte_size).unwrap_or(i64::MAX),
                         },
-                    ),
+                    )?,
                     MobileDocBlock::Attachment {
                         id,
                         blob_key,
@@ -105,7 +109,7 @@ pub(super) fn page_session(
                             caption: String::new(),
                             embed: false,
                         },
-                    ),
+                    )?,
                     MobileDocBlock::SurfaceRef { .. } => {
                         // Non-CRDT fallback sessions have no `affine:surface` or `affine:frame`
                         // blocks; skip `SurfaceRef` instead of seeding a dead placeholder card.

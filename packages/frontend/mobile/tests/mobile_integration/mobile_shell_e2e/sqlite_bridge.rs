@@ -334,6 +334,7 @@ async fn bridge_open_document_preserves_embedded_editor_edits_and_persists_to_sq
         .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
 
     let (doc_a, pending_a) = bridge
         .create_and_open_document(&mut state, "Doc A", None, 1_100)
@@ -534,6 +535,7 @@ async fn bridge_open_document_preserves_embedded_editor_edits_and_persists_to_sq
         .unwrap();
     let mut bridge2 = MobileWorkspaceBridge::new(session2);
     let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state2, bridge2.session());
     bridge2
         .open_document(&mut state2, &doc_a_id, 4_050)
         .unwrap();
@@ -1212,6 +1214,7 @@ async fn linked_pages_sync_once_to_an_empty_peer_and_keep_receipts_and_trash_aft
         }
         let mut bridge = MobileWorkspaceBridge::new(session);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-04");
+        affine_mobile::show_session_workspace(&mut state, bridge.session());
         bridge.sync_into_state(&mut state, now + 10);
         if let Some(trashed) = trash_before {
             assert!(

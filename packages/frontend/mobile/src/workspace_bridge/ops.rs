@@ -30,9 +30,13 @@ impl MobileWorkspaceBridge {
         let Some(doc) = state.doc_by_id(source_id).filter(|doc| !doc.trashed) else {
             return Ok(false);
         };
-        if !state.can_duplicate_doc(ws_id, source_id) {
+        if !self.is_for(state.active_workspace())
+            || !self.session_allows_write()
+            || !state.can_duplicate_doc(ws_id, source_id)
+        {
             return Ok(false);
         }
+        let source_tags = doc.tags.clone();
         let mode = match doc.primary_mode {
             DocMode::Page => EditorDocMode::Page,
             DocMode::Edgeless => EditorDocMode::Edgeless,
@@ -88,6 +92,12 @@ impl MobileWorkspaceBridge {
                 return Err(error);
             }
         }
+        if !source_tags.is_empty()
+            && let Err(error) = self.session.set_document_tags(id, &source_tags, now_ms)
+        {
+            let _ = self.session.delete_document_permanently(id, now_ms);
+            return Err(error);
+        }
         self.sync_into_state(state, now_ms);
         Ok(true)
     }
@@ -102,6 +112,9 @@ impl MobileWorkspaceBridge {
         intent_id: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<EditorDocSummary> {
+        if !self.can_write_active_workspace(state) {
+            return Err(ClientError::Store("workspace is read-only".into()));
+        }
         let link_id = folder_id
             .map(|_| crate::state_ops::random_entity_id("l"))
             .transpose()
@@ -220,17 +233,27 @@ impl MobileWorkspaceBridge {
                 }
             }
             HomeAdd::LinkedDoc(parent) => {
-                let link = (|| {
-                    let note = note.as_deref()?;
-                    let bytes = self.session.doc_update_v1(parent)?;
-                    let mut page =
-                        PageDocSession::new(parent, try_random_client_id().ok()?).ok()?;
-                    page.apply_remote_update_v1(&bytes).ok()?;
-                    let block = random_entity_id("p").ok()?;
-                    append_linked_doc(&mut page, note, id, &block, now_ms.max(0) as u64).ok()?
-                })();
-                if let Some(bytes) = link {
-                    let _ = self.session.merge_local_doc_update(parent, &bytes, now_ms);
+                if let Some(note) = note.as_deref() {
+                    let link = (|| {
+                        let bytes = self.session.doc_update_v1(parent)?;
+                        let mut page =
+                            PageDocSession::new(parent, try_random_client_id().ok()?).ok()?;
+                        page.apply_remote_update_v1(&bytes).ok()?;
+                        let block = random_entity_id("p").ok()?;
+                        append_linked_doc(&mut page, note, id, &block, now_ms.max(0) as u64).ok()?
+                    })();
+                    let Some(bytes) = link else {
+                        let _ = self.session.delete_document_permanently(id, now_ms);
+                        return Ok(false);
+                    };
+                    if self
+                        .session
+                        .merge_local_doc_update(parent, &bytes, now_ms)
+                        .is_err()
+                    {
+                        let _ = self.session.delete_document_permanently(id, now_ms);
+                        return Ok(false);
+                    }
                 }
             }
         }
@@ -249,7 +272,7 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         let ws_id = self.session.space_id().to_owned();
-        if !self.is_for(state.active_workspace()) || !state.can_write_doc(&ws_id, doc_id) {
+        if !self.can_write_active_doc(state, &ws_id, doc_id) {
             return Ok(false);
         }
         self.sync_from_state(state, now_ms)?;
@@ -267,6 +290,9 @@ impl MobileWorkspaceBridge {
         date: &str,
         now_ms: i64,
     ) -> ClientResult<Option<String>> {
+        if !self.is_for(state.active_workspace()) || !self.session_allows_write() {
+            return Ok(None);
+        }
         self.sync_root_and_folders_into_state(state);
         let Some(id) = state.first_journal_on(date).map(|doc| doc.id.clone()) else {
             return Ok(None);
@@ -290,7 +316,7 @@ impl MobileWorkspaceBridge {
             state.show_journal_date(date, Some(existing_id.clone()), state.last_now_ms);
             return Ok(existing_id);
         }
-        if state.active_workspace_read_only() {
+        if !self.can_write_active_workspace(state) {
             return Ok(String::new());
         }
         let locale = state.locale();
@@ -317,6 +343,8 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
             || state.is_workspace_write_fenced(ws_id)
             || !state.can_favorite_target(state.active_workspace_id(), target)
         {
@@ -376,9 +404,7 @@ impl MobileWorkspaceBridge {
         tags: Vec<String>,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
+        if !self.can_write_active_doc(state, ws_id, doc_id)
             || !state
                 .active_workspace()
                 .doc(doc_id)
@@ -401,9 +427,7 @@ impl MobileWorkspaceBridge {
         value: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
+        if !self.can_write_active_doc(state, ws_id, doc_id)
             || !state
                 .active_workspace()
                 .doc(doc_id)
@@ -448,6 +472,8 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         if ws_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
             || !state.can_create_workspace_property()
             || !is_addable_property_kind(wire)
         {
@@ -479,6 +505,8 @@ impl MobileWorkspaceBridge {
         now_ms: i64,
     ) -> ClientResult<bool> {
         if scope.workspace_id != self.session.space_id()
+            || !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
             || state.active_workspace().scope != *scope
             || !state.can_create_workspace_property()
             || !state.doc_property_definition_exists(id)
@@ -508,9 +536,7 @@ impl MobileWorkspaceBridge {
         mode: DocMode,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
+        if !self.can_write_active_doc(state, ws_id, doc_id)
             || !state
                 .active_workspace()
                 .doc(doc_id)
@@ -532,9 +558,7 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
+        if !self.can_write_active_doc(state, ws_id, doc_id)
             || !state
                 .active_workspace()
                 .doc(doc_id)
@@ -555,6 +579,12 @@ impl MobileWorkspaceBridge {
         name: &str,
         now_ms: i64,
     ) -> ClientResult<String> {
+        if !self.is_for(state.active_workspace())
+            || state.active_workspace_read_only()
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
+        {
+            return Ok(String::new());
+        }
         let fid = state.create_folder(parent_id, name);
         if let Some(row) = state
             .active_workspace()
@@ -577,6 +607,12 @@ impl MobileWorkspaceBridge {
         new_name: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
+        if !self.is_for(state.active_workspace())
+            || state.active_workspace_read_only()
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
+        {
+            return Ok(false);
+        }
         if !state.rename_folder(folder_id, new_name) {
             return Ok(false);
         }
@@ -604,6 +640,7 @@ impl MobileWorkspaceBridge {
         if !self.is_for(state.active_workspace())
             || state.active_workspace_read_only()
             || state.is_workspace_write_fenced(ws_id)
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
         {
             return Ok(Vec::new());
         }
@@ -621,10 +658,7 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
-        {
+        if !self.can_write_active_doc(state, ws_id, doc_id) {
             return Ok(false);
         }
         let is_trashed = state
@@ -649,10 +683,7 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
-        {
+        if !self.can_write_active_doc(state, ws_id, doc_id) {
             return Ok(false);
         }
         let is_active_untrashed = state
@@ -677,10 +708,7 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if ws_id != self.session.space_id()
-            || !self.is_for(state.active_workspace())
-            || !state.can_write_doc(ws_id, doc_id)
-        {
+        if !self.can_write_active_doc(state, ws_id, doc_id) {
             return Ok(false);
         }
         let is_trashed = state
@@ -1160,7 +1188,43 @@ mod tests {
                         .is_empty(),
                     "{mode}: delete_folder_subtree must be blocked"
                 );
+                assert!(
+                    bridge
+                        .create_folder(&mut state, None, "Blocked Folder", 2_016)
+                        .unwrap()
+                        .is_empty(),
+                    "{mode}: create_folder must be blocked"
+                );
+                assert!(
+                    !bridge
+                        .rename_folder(&mut state, &folder_id, "Mutated Folder", 2_017)
+                        .unwrap(),
+                    "{mode}: rename_folder must be blocked"
+                );
+                assert!(
+                    bridge
+                        .create_and_open_document_in_folder(
+                            &mut state,
+                            "Blocked Doc",
+                            None,
+                            None,
+                            2_018,
+                        )
+                        .is_err(),
+                    "{mode}: create_and_open_document_in_folder must be blocked"
+                );
+                assert!(
+                    bridge
+                        .open_or_create_journal(&mut state, "2026-12-30", 2_019)
+                        .unwrap()
+                        .is_empty(),
+                    "{mode}: open_or_create_journal must be blocked"
+                );
             }
+            assert!(
+                !bridge.undo_doc(&mut state, &doc_id, 2_020).unwrap(),
+                "{mode}: undo_doc must be blocked"
+            );
 
             let page_meta = bridge
                 .session()
@@ -1190,5 +1254,311 @@ mod tests {
                 .any(|f| f.id == folder_id);
             assert!(folder_present, "{mode}: session folder untouched");
         }
+    }
+
+    #[test]
+    fn sync_from_workspace_propagates_explicit_title_clear_to_empty_string() {
+        let mut state =
+            crate::seed_showcase_state(crate::Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = state.active_workspace().scope.clone();
+        let mut session = WorkspaceSession::new(
+            &scope.workspace_id,
+            &scope.account_id,
+            9830,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            1_000,
+        )
+        .unwrap();
+        let (created, _) = session
+            .create_document(
+                "Named Doc",
+                affine_client::EditorDocMode::Page,
+                Some("doc-clear-title"),
+                1_000,
+            )
+            .unwrap();
+        let doc_id = created.id.as_str().to_owned();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.sync_into_state(&mut state, 1_001);
+        assert_eq!(state.doc_by_id(&doc_id).unwrap().title, "Named Doc");
+
+        // Clearing title to "" in MobileAppState must sync back to WorkspaceSession.
+        state
+            .active_workspace_mut()
+            .doc_mut(&doc_id)
+            .unwrap()
+            .title
+            .clear();
+        let ws = state.active_workspace();
+        assert_eq!(bridge.sync_from_workspace(ws, 1_002).unwrap(), 1);
+        let root_title = bridge
+            .session()
+            .directory()
+            .lock_directory()
+            .db()
+            .root()
+            .get_page(&doc_id)
+            .unwrap()
+            .unwrap()
+            .title;
+        assert_eq!(root_title, "");
+    }
+
+    #[test]
+    fn duplicate_document_copies_tags_and_cross_workspace_journal_is_blocked() {
+        let mut state =
+            crate::seed_showcase_state(crate::Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = state.active_workspace().scope.clone();
+        let ws_id = scope.workspace_id.clone();
+        let mut session = WorkspaceSession::new(
+            &ws_id,
+            &scope.account_id,
+            9831,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            1_000,
+        )
+        .unwrap();
+        let (created, _) = session
+            .create_document(
+                "Tagged Source",
+                affine_client::EditorDocMode::Page,
+                Some("doc-tag-src"),
+                1_000,
+            )
+            .unwrap();
+        let src_id = created.id.as_str().to_owned();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.sync_into_state(&mut state, 1_001);
+        assert!(
+            bridge
+                .set_doc_tags(&mut state, &ws_id, &src_id, vec!["tag-1".into()], 1_002)
+                .unwrap()
+        );
+        let source_bytes = bridge
+            .session_mut()
+            .open_document(&src_id)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        let mut source_page =
+            blocksuite_playground_doc::session::PageDocSession::new(&src_id, 9839).unwrap();
+        source_page.apply_remote_update_v1(&source_bytes).unwrap();
+        assert!(
+            bridge
+                .duplicate_document(&mut state, &src_id, "Tagged Source(1)", &source_page, 1_003)
+                .unwrap()
+        );
+        let copy = state
+            .active_workspace()
+            .docs()
+            .iter()
+            .find(|d| d.title == "Tagged Source(1)")
+            .expect("duplicated doc");
+        assert_eq!(copy.tags, vec!["tag-1".to_string()]);
+
+        // Same-account read-only workspace may still open an existing journal via prepare_journal_date.
+        let j_id = bridge
+            .open_or_create_journal(&mut state, "2026-12-06", 1_003)
+            .unwrap();
+        assert!(!j_id.is_empty());
+        state.active_workspace_mut().catalog_read_only = true;
+        assert_eq!(
+            bridge
+                .prepare_journal_date(&mut state, "2026-12-06", 1_004)
+                .unwrap()
+                .as_deref(),
+            Some(j_id.as_str())
+        );
+        state.active_workspace_mut().catalog_read_only = false;
+
+        // Switching to another workspace must block both prepare_journal_date and
+        // open_or_create_journal without projecting A into B.
+        state.select_workspace(1, 1_004.0);
+        let b_docs_before = state.active_workspace().docs().len();
+        assert!(
+            bridge
+                .prepare_journal_date(&mut state, "2026-12-06", 1_005)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bridge
+                .open_or_create_journal(&mut state, "2026-12-06", 1_005)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(state.active_workspace().docs().len(), b_docs_before);
+    }
+
+    #[test]
+    fn permission_revoked_session_blocks_all_write_ops_before_state_projection() {
+        let mut state =
+            crate::seed_showcase_state(crate::Locale::En, ThemeMode::Light, "2026-12-06");
+        let scope = state.active_workspace().scope.clone();
+        let ws_id = scope.workspace_id.clone();
+        let mut session = WorkspaceSession::new(
+            &ws_id,
+            &scope.account_id,
+            9832,
+            HostKind::Native,
+            "local",
+            "https://app.affine.pro",
+            1_000,
+        )
+        .unwrap();
+        let (created, _) = session
+            .create_document(
+                "Revoked Target",
+                affine_client::EditorDocMode::Page,
+                Some("doc-revoked"),
+                1_000,
+            )
+            .unwrap();
+        let doc_id = created.id.as_str().to_owned();
+        let mut bridge = MobileWorkspaceBridge::new(session);
+        bridge.sync_into_state(&mut state, 1_001);
+        let folder_id = bridge.create_folder(&mut state, None, "F1", 1_002).unwrap();
+        assert!(!folder_id.is_empty());
+
+        use affine_client::remote::{
+            DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteResult,
+        };
+        use affine_store::{DocAddress, PeerSyncEvent, PeerSyncState};
+        struct RevokedPeer;
+        impl DocumentPeer for RevokedPeer {
+            fn state(&self) -> PeerSyncState {
+                PeerSyncState::PermissionRevoked
+            }
+            fn pending_pushes(&self) -> usize {
+                0
+            }
+            fn load(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn diff(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn push(&mut self, _: PushUpdate, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn subscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn unsubscribe(&mut self, _: &[DocAddress], _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn delete(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn discard(&mut self, _: &DocAddress) {}
+            fn request_inventory(&mut self, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn request_awareness(&mut self, _: DocAddress, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn publish_awareness(&mut self, _: DocAddress, _: Vec<u8>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
+                Vec::new()
+            }
+            fn on_input(&mut self, _: PeerInput<'_>, _: i64) -> RemoteResult<()> {
+                Ok(())
+            }
+            fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+                None
+            }
+        }
+
+        // Mark session PermissionRevoked while state.active_workspace().catalog_read_only is still false.
+        bridge
+            .session_mut()
+            .bind_document_peer(Box::new(RevokedPeer))
+            .unwrap();
+        assert_eq!(
+            bridge.session().sync_status(),
+            affine_client::WorkspaceSyncStatus::PermissionRevoked
+        );
+        assert!(!state.active_workspace().catalog_read_only);
+        assert!(
+            !bridge
+                .rename_document(&mut state, &doc_id, "X", 1_003)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .set_doc_tags(&mut state, &ws_id, &doc_id, vec!["t".into()], 1_004)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .set_doc_property(&mut state, &ws_id, &doc_id, "p", "v", 1_005)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .set_doc_primary_mode(&mut state, &ws_id, &doc_id, DocMode::Edgeless, 1_006)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .trash_document(&mut state, &ws_id, &doc_id, 1_007)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .restore_document(&mut state, &ws_id, &doc_id, 1_008)
+                .unwrap()
+        );
+        assert!(
+            !bridge
+                .delete_document_permanently(&mut state, &ws_id, &doc_id, 1_009)
+                .unwrap()
+        );
+        assert!(
+            bridge
+                .create_folder(&mut state, None, "F2", 1_010)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !bridge
+                .rename_folder(&mut state, &folder_id, "F3", 1_011)
+                .unwrap()
+        );
+        assert!(
+            bridge
+                .delete_folder_subtree(&mut state, &folder_id, 1_012)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            bridge
+                .prepare_journal_date(&mut state, "2026-12-06", 1_013)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bridge
+                .open_or_create_journal(&mut state, "2026-12-06", 1_013)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            bridge
+                .create_and_open_document_in_folder(&mut state, "New", None, None, 1_014)
+                .is_err()
+        );
+        assert!(
+            !bridge
+                .merge_local_doc_diff(&doc_id, &[1, 2, 3], 1_015)
+                .unwrap()
+        );
+        assert_eq!(bridge.sync_from_state(&state, 1_016).unwrap(), 0);
     }
 }

@@ -195,6 +195,10 @@ impl MobileShellView {
         let work = Arc::new(());
         let identity = Arc::downgrade(&work);
         let pages = PageLoads::new(bridge.session(), identity.clone(), cx);
+        self.prune_removed_pending_created_docs();
+        let had_pending_created = self
+            .pending_created_docs
+            .contains_key(&WorkspaceKey::of(self.state.active_workspace()));
         let seeded_onboarding = self.mount_workspace_bridge(bridge, now_ms).is_some();
         self.page_editor.blob_bridge = self.workspace_bridge.as_ref().map(Arc::downgrade);
         self.state.active_workspace_mut().store_backed = true;
@@ -209,9 +213,10 @@ impl MobileShellView {
         };
         self.set_editor_awareness_workspace(awareness.map(|workspace| (workspace, wake.clone())));
         let mut waiter = wake.waiter();
-        if wake.generation() != 0 || seeded_onboarding {
-            // The host can receive events before the shell finishes mounting, or onboarding
-            // just seeded documents and blobs that should persist and sync right away.
+        if wake.generation() != 0 || seeded_onboarding || had_pending_created {
+            // The host can receive events before the shell finishes mounting, onboarding
+            // just seeded documents and blobs, or created docs queued while disconnected
+            // should persist and sync right away.
             wake.wake();
         }
         if blobs.is_some() && (self.visible_blob_page().is_some() || seeded_onboarding) {
@@ -619,14 +624,7 @@ impl MobileShellView {
 
     pub fn disconnect_workspace(&mut self, now_ms: i64) -> ClientResult<()> {
         self.prepare_workspace_detach(now_ms)?;
-        let key = self
-            .connection
-            .as_ref()
-            .and_then(|c| c.workspace(&self.state))
-            .map(WorkspaceKey::of);
-        if let Some(key) = key {
-            self.pending_created_docs.remove(&key);
-        }
+        self.prune_removed_pending_created_docs();
         self.clear_history_revert();
         self.set_editor_awareness_workspace(None);
         self.page_editor.blob_bridge = None;
@@ -1684,5 +1682,189 @@ mod tests {
         // Remounting reconciles once again even with the same key.
         assert!(should_reconcile_failed_blobs(Some(key), &mut last));
         assert_eq!(last, Some(key));
+    }
+
+    #[test]
+    fn pending_created_docs_survive_disconnected_persist_reconnect_and_cold_reopen() {
+        const SERVER: &str = "srv-offline-queue";
+        const WS_ID: &str = "ws-offline-queue";
+        const WS_URL: &str = "https://app.affine.pro";
+
+        let dir = std::env::temp_dir().join(format!(
+            "affine-mobile-offline-queue-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (linked_id, journal_id);
+        {
+            let (store, mut session) = rt.block_on(async {
+                let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WS_ID)
+                    .await
+                    .unwrap();
+                let session = store
+                    .load_workspace_session(
+                        "u-offline",
+                        9941,
+                        HostKind::Native,
+                        SERVER,
+                        WS_URL,
+                        3_000,
+                    )
+                    .await
+                    .unwrap();
+                (Arc::new(store), session)
+            });
+            session
+                .bind_document_peer(Box::new(FakeDocumentPeer::default()))
+                .unwrap();
+            let transport = Arc::new(Mutex::new(MemoryHostBridge::new(
+                HostKind::Native,
+                "inst-offline-queue",
+            )));
+            let host =
+                SqliteSyncHost::new(store.clone(), transport, WS_URL.into(), rt.handle().clone());
+            let platform = ui::HeadlessPlatform::new(390, 844, 1.0);
+            let app = ui::Application::with_platform(platform).run_embedded(|_| {});
+            let window = app.update(|cx| {
+                crate::register_mobile_fonts(cx).unwrap();
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut shell = MobileShellView::new(
+                            seed_showcase_state(
+                                Locale::En,
+                                ui_tokens::ThemeMode::Light,
+                                "2026-12-15",
+                            ),
+                            cx,
+                        );
+                        show_session_workspace(&mut shell.state, &session);
+                        shell
+                    })
+                })
+                .unwrap()
+            });
+
+            let ids = app.update(|cx| {
+                window
+                    .update(cx, |shell, _, cx| {
+                        let scope = shell.state.active_workspace().scope.clone();
+                        let key = crate::host_sync_bridge::WorkspaceKey::of(
+                            shell.state.active_workspace(),
+                        );
+                        // Create unseeded linked doc + journal while disconnected (connection == None).
+                        let ws = shell.state.active_workspace_mut();
+                        ws.docs_mut().insert(
+                            0,
+                            crate::state::MobileDocRecord {
+                                id: "doc-offline-linked".into(),
+                                title: "Offline Linked".into(),
+                                body_preview: String::new(),
+                                tags: Vec::new(),
+                                updated_date_ms: Some(3_050),
+                                updated_at_ms: 3_050,
+                                is_favorite: false,
+                                trashed: false,
+                                journal_date: None,
+                                primary_mode: crate::state::DocMode::Page,
+                                clock: 1,
+                                outgoing_edges: Vec::new(),
+                                blocks: Vec::new(),
+                            },
+                        );
+                        ws.docs_mut().insert(
+                            0,
+                            crate::state::MobileDocRecord {
+                                id: "doc-offline-journal".into(),
+                                title: "Offline Journal".into(),
+                                body_preview: String::new(),
+                                tags: Vec::new(),
+                                updated_date_ms: Some(3_060),
+                                updated_at_ms: 3_060,
+                                is_favorite: false,
+                                trashed: false,
+                                journal_date: Some("2026-12-15".into()),
+                                primary_mode: crate::state::DocMode::Page,
+                                clock: 1,
+                                outgoing_edges: Vec::new(),
+                                blocks: Vec::new(),
+                            },
+                        );
+                        shell.record_created_editor_docs(
+                            vec![
+                                (scope.clone(), ("doc-offline-linked".into(), None)),
+                                (
+                                    scope,
+                                    ("doc-offline-journal".into(), Some("2026-12-15".into())),
+                                ),
+                            ],
+                            3_060.0,
+                        );
+                        assert_eq!(shell.pending_created_docs.get(&key).map(Vec::len), Some(2));
+                        // Disconnect while still in workspace_store must keep queue intact.
+                        shell.disconnect_workspace(3_100).unwrap();
+                        assert_eq!(shell.pending_created_docs.get(&key).map(Vec::len), Some(2));
+
+                        // Reconnect: mount_workspace_bridge must register pending docs BEFORE
+                        // sync_into_state prunes non-session docs!
+                        shell
+                            .connect_workspace(
+                                MobileWorkspaceBridge::new(session),
+                                host,
+                                3_200,
+                                |_| {},
+                                cx,
+                            )
+                            .unwrap();
+                        assert!(!shell.pending_created_docs.contains_key(&key));
+                        assert!(shell.state.doc_by_id("doc-offline-linked").is_some());
+                        assert!(shell.state.doc_by_id("doc-offline-journal").is_some());
+                        shell.flush_connected_workspace(3_250).unwrap();
+                        shell.disconnect_workspace(3_300).unwrap();
+                        (
+                            "doc-offline-linked".to_owned(),
+                            "doc-offline-journal".to_owned(),
+                        )
+                    })
+                    .unwrap()
+            });
+            linked_id = ids.0;
+            journal_id = ids.1;
+            drop((window, app));
+            rt.block_on(store.close());
+        }
+
+        // Cold reopen from SQLite must retain both docs created while disconnected.
+        let (store2, session2) = rt.block_on(async {
+            let store = SqliteWorkspaceStore::open(&dir, "workspace", SERVER, WS_ID)
+                .await
+                .unwrap();
+            let session = store
+                .load_workspace_session("u-offline", 9942, HostKind::Native, SERVER, WS_URL, 4_000)
+                .await
+                .unwrap();
+            (Arc::new(store), session)
+        });
+        let mut bridge2 = MobileWorkspaceBridge::new(session2);
+        let mut state2 = seed_showcase_state(Locale::En, ui_tokens::ThemeMode::Light, "2026-12-15");
+        show_session_workspace(&mut state2, bridge2.session());
+        bridge2.sync_into_state(&mut state2, 4_000);
+        assert_eq!(
+            state2
+                .doc_by_id(&linked_id)
+                .expect("linked persisted")
+                .title,
+            "Offline Linked"
+        );
+        let jdoc = state2.doc_by_id(&journal_id).expect("journal persisted");
+        assert_eq!(jdoc.title, "Offline Journal");
+        assert_eq!(jdoc.journal_date.as_deref(), Some("2026-12-15"));
+        rt.block_on(store2.close());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

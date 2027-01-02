@@ -268,6 +268,28 @@ impl MobileWorkspaceBridge {
         self.merged_crdt_bytes
     }
 
+    pub(super) fn session_allows_write(&self) -> bool {
+        self.session.sync_status() != affine_client::WorkspaceSyncStatus::PermissionRevoked
+    }
+
+    pub(crate) fn can_write_active_workspace(&self, state: &MobileAppState) -> bool {
+        self.is_for(state.active_workspace())
+            && self.session_allows_write()
+            && !state.active_workspace_read_only()
+    }
+
+    pub(crate) fn can_write_active_doc(
+        &self,
+        state: &MobileAppState,
+        ws_id: &str,
+        doc_id: &str,
+    ) -> bool {
+        ws_id == self.session.space_id()
+            && self.is_for(state.active_workspace())
+            && self.session_allows_write()
+            && state.can_write_doc(ws_id, doc_id)
+    }
+
     /// Merge an incremental Yjs V1 diff (`encode_diff_v1`) from the embedded editor directly into
     /// `self.session` without re-hashing or cloning the whole document.
     pub fn merge_local_doc_diff(
@@ -276,7 +298,7 @@ impl MobileWorkspaceBridge {
         diff_v1: &[u8],
         now_ms: i64,
     ) -> ClientResult<bool> {
-        if diff_v1.is_empty() || diff_v1 == [0, 0] {
+        if !self.session_allows_write() || diff_v1.is_empty() || diff_v1 == [0, 0] {
             return Ok(false);
         }
         self.session.merge_local_doc_update(doc_id, diff_v1, now_ms)
@@ -286,6 +308,9 @@ impl MobileWorkspaceBridge {
     /// and any shell-level title renames in `state` back into `self.session`. Unchanged caches
     /// cost O(1); changed ones cost O(changed documents) without reading unchanged bytes.
     pub fn sync_from_state(&mut self, state: &MobileAppState, now_ms: i64) -> ClientResult<usize> {
+        if !self.can_write_active_workspace(state) {
+            return Ok(0);
+        }
         self.sync_from_workspace(state.active_workspace(), now_ms)
     }
 
@@ -333,19 +358,42 @@ impl MobileWorkspaceBridge {
 
     /// Register newly created shell documents (including unseeded `CreateDoc`s without CRDT
     /// updates) into `self.session` and merge any initial CRDT updates.
+    ///
+    /// Returns `Ok(true)` only when this bridge matches `ws`, is writable, and every queued
+    /// document was present in `ws` (or already in `self.session`) and registered.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn register_created_docs(
         &mut self,
         ws: &crate::state::WorkspaceData,
         created: &[(String, Option<String>)],
         now_ms: i64,
-    ) -> ClientResult<()> {
+    ) -> ClientResult<bool> {
+        if !self.is_for(ws) || !self.session_allows_write() || ws.catalog_read_only {
+            return Ok(false);
+        }
+        let mut all_present = true;
         for (doc_id, journal_date) in created {
             if let Some(doc) = ws.doc(doc_id) {
                 self.ensure_shell_page_registered(doc, journal_date.as_deref(), now_ms)?;
+            } else {
+                let already_in_session = affine_store::directory::DocId::new(doc_id)
+                    .ok()
+                    .and_then(|id| {
+                        self.session
+                            .directory()
+                            .lock_directory()
+                            .get_doc(&id)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some();
+                if !already_in_session {
+                    all_present = false;
+                }
             }
         }
-        self.sync_from_workspace(ws, now_ms).map(|_| ())
+        self.sync_from_workspace(ws, now_ms)?;
+        Ok(all_present)
     }
 
     pub(crate) fn sync_from_workspace(
@@ -353,6 +401,9 @@ impl MobileWorkspaceBridge {
         ws: &crate::state::WorkspaceData,
         now_ms: i64,
     ) -> ClientResult<usize> {
+        if !self.is_for(ws) || !self.session_allows_write() || ws.catalog_read_only {
+            return Ok(0);
+        }
         self.queue_local_blobs(ws);
         let mut merged = 0usize;
         let pending_journals: Vec<String> = self.pending_journal_dates.keys().cloned().collect();
@@ -427,8 +478,9 @@ impl MobileWorkspaceBridge {
     }
 
     fn sync_title(&mut self, doc: &MobileDocRecord, now_ms: i64) -> ClientResult<usize> {
-        if doc.title.is_empty()
-            || self.synced_state_title.get(&doc.id).map(String::as_str) == Some(doc.title.as_str())
+        let previously_synced = self.synced_state_title.get(&doc.id).map(String::as_str);
+        if previously_synced == Some(doc.title.as_str())
+            || (doc.title.is_empty() && previously_synced.is_none())
         {
             return Ok(0);
         }
@@ -528,6 +580,11 @@ impl MobileWorkspaceBridge {
         origin: Origin,
         now_ms: i64,
     ) -> ClientResult<(EditorDocSummary, Vec<PendingDocUpdate>)> {
+        if !self.can_write_active_workspace(state) {
+            return Err(affine_client::ClientError::Store(
+                "workspace is read-only".into(),
+            ));
+        }
         self.sync_from_state(state, now_ms)?;
         let (summary, pending) =
             self.session
@@ -606,6 +663,12 @@ impl MobileWorkspaceBridge {
         input: &PickedMediaInput,
         now_ms: i64,
     ) -> ClientResult<InsertedMediaBlock> {
+        let ws_id = self.session.space_id().to_owned();
+        if !self.can_write_active_doc(state, &ws_id, doc_id) {
+            return Err(affine_client::ClientError::Store(
+                "document is read-only".into(),
+            ));
+        }
         let inserted =
             self.session
                 .ingest_picked_media(doc_id, parent_id, insert_index, input, now_ms)?;
@@ -620,6 +683,10 @@ impl MobileWorkspaceBridge {
         doc_id: &str,
         now_ms: i64,
     ) -> ClientResult<bool> {
+        let ws_id = self.session.space_id().to_owned();
+        if !self.can_write_active_doc(state, &ws_id, doc_id) {
+            return Ok(false);
+        }
         let undone = self.session.undo_doc(doc_id, now_ms)?.is_some();
         self.sync_into_state(state, now_ms);
         Ok(undone)

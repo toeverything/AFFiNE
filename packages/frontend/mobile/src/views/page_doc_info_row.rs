@@ -40,7 +40,7 @@ const SLOT_HEIGHT: f32 = INFO_ROW_TRIGGER_H + BOTTOM_PADDING;
 static TOGGLE_CLOSED: LazyLock<String> = LazyLock::new(|| {
     icons::TOGGLE_DOWN
         .svg
-        .replacen("<path ", "<path transform=\"rotate(90 12 12)\" ", 1)
+        .replacen("<path ", "<path transform=\"rotate(-90 12 12)\" ", 1)
 });
 
 /// Tracks the last `below_title` slot pushed to `PlaygroundView` so steady frames skip updates.
@@ -497,6 +497,15 @@ mod tests {
             "partially scrolled info row height {} must be clipped below {}",
             clipped.height,
             INFO_ROW_TRIGGER_H
+        );
+    }
+
+    #[test]
+    fn closed_toggle_rotates_counter_clockwise_to_point_right_in_ltr() {
+        assert!(
+            TOGGLE_CLOSED.contains("rotate(-90 12 12)"),
+            "TOGGLE_CLOSED must rotate -90 deg so TOGGLE_DOWN points right in LTR: {}",
+            *TOGGLE_CLOSED
         );
     }
 }

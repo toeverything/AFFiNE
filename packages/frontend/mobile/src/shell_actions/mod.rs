@@ -131,6 +131,8 @@ impl MobileShellView {
             #[cfg(not(target_family = "wasm"))]
             bridge.project_seeded_session_blobs(self.state.active_workspace_mut());
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.register_pending_created_docs_for_bridge(&mut bridge, now_ms);
         bridge.sync_into_state(&mut self.state, now_ms);
         self.workspace_bridge = Some(Arc::new(Mutex::new(bridge)));
         seeded_doc_id

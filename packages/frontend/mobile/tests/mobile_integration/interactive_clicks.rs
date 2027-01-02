@@ -3860,9 +3860,10 @@ fn explorer_card_swipe_opens_actions_and_duplicate_keeps_document_content() {
         let copy = ws
             .docs()
             .iter()
-            .find(|doc| doc.title == format!("Copy of {}", source.title))
+            .find(|doc| doc.title == format!("{}(1)", source.title))
             .unwrap();
         assert!(!copy.is_favorite);
+        assert_eq!(copy.tags, source.tags);
         assert_eq!(copy.body_preview, source.body_preview);
         assert!(ws.doc_crdt_updates().contains_key(&copy.id));
     });
@@ -4521,7 +4522,7 @@ async fn copied_explorer_document_opens_and_accepts_edits_after_sqlite_reopen() 
             .active_workspace()
             .docs()
             .iter()
-            .find(|doc| doc.title == "Copy of Source page")
+            .find(|doc| doc.title == "Source page(1)")
             .unwrap()
             .id
             .clone()

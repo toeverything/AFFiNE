@@ -274,6 +274,19 @@ impl MobileShellView {
             snapshot.cloned()
         };
         let workspace = self.state.active_workspace();
+        let export_ctx = crate::export::ExportDocContext {
+            doc_titles: workspace
+                .docs()
+                .iter()
+                .filter(|doc| !doc.title.trim().is_empty())
+                .map(|doc| (doc.id.clone(), doc.title.clone()))
+                .collect(),
+            workspace: crate::state::workspace_account_scope(workspace)
+                .is_some()
+                .then(|| workspace.scope.server_endpoint.trim())
+                .filter(|origin| !origin.is_empty())
+                .map(|origin| (origin.to_owned(), workspace.scope.workspace_id.clone())),
+        };
         let store = self
             .connection
             .as_ref()
@@ -351,7 +364,13 @@ impl MobileShellView {
                 background
                     .spawn(async move {
                         let snapshot = snapshot.ok_or(ExportError::EmptyDocument)?;
-                        crate::export::document_bytes(snapshot, mode, format, store.as_ref())
+                        crate::export::document_bytes_with_context(
+                            snapshot,
+                            mode,
+                            format,
+                            store.as_ref(),
+                            &export_ctx,
+                        )
                     })
                     .await
             };

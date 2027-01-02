@@ -283,13 +283,33 @@ fn retain_visible(blocks: &mut Vec<blocksuite_playground_doc::read::BlockNode>, 
     }
 }
 
-/// Writes the blocks that `mode` shows. Markdown images come from `host`.
+/// Workspace metadata needed to resolve document links and titles during export.
 #[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ExportDocContext {
+    pub(crate) doc_titles: std::collections::HashMap<String, String>,
+    pub(crate) workspace: Option<(String, String)>,
+}
+
+/// Writes the blocks that `mode` shows. Markdown images come from `host`.
+#[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) fn document_bytes(
+    snapshot: blocksuite_playground_doc::read::PageSnapshot,
+    mode: DocMode,
+    format: ExportFormat,
+    host: Option<&affine_client::SqliteSyncHost>,
+) -> Result<Vec<u8>, ExportError> {
+    document_bytes_with_context(snapshot, mode, format, host, &ExportDocContext::default())
+}
+
+/// Writes the blocks that `mode` shows with workspace titles and link context.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn document_bytes_with_context(
     mut snapshot: blocksuite_playground_doc::read::PageSnapshot,
     mode: DocMode,
     format: ExportFormat,
     host: Option<&affine_client::SqliteSyncHost>,
+    ctx: &ExportDocContext,
 ) -> Result<Vec<u8>, ExportError> {
     if let Some(root) = snapshot.root.as_mut() {
         retain_visible(&mut root.children, mode);
@@ -297,9 +317,9 @@ pub(crate) fn document_bytes(
     match format {
         ExportFormat::Markdown => {
             let blobs = load_export_images(&snapshot, host);
-            markdown::document(&snapshot, &blobs).map(String::into_bytes)
+            markdown::document(&snapshot, &blobs, ctx).map(String::into_bytes)
         }
-        ExportFormat::Pdf => print::document(&snapshot),
+        ExportFormat::Pdf => print::document(&snapshot, ctx),
         ExportFormat::Png => return Err(ExportError::CaptureUnavailable),
     }
     .ok_or(ExportError::EmptyDocument)

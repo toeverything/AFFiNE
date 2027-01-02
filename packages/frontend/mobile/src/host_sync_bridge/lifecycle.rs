@@ -332,7 +332,10 @@ impl HostSyncBridge {
             .is_none()
             .then(|| session.directory().lock_directory().db().root().name());
         let ticks = self.ticks.clone();
-        shell.connect_host_workspace(
+        if key.account.is_none() {
+            shell.state.active_workspace_mut().catalog_read_only = false;
+        }
+        let connect_result = shell.connect_host_workspace(
             MobileWorkspaceBridge::new(session),
             sync.clone(),
             now_ms,
@@ -343,7 +346,13 @@ impl HostSyncBridge {
                 }
             },
             cx,
-        )?;
+        );
+        if let Err(err) = connect_result {
+            if key.account.is_none() {
+                shell.state.active_workspace_mut().catalog_read_only = true;
+            }
+            return Err(err);
+        }
         if let Some(name) = local_name {
             let workspace = shell.state.active_workspace_mut();
             if let Some(name) = name.filter(|name| !name.is_empty()) {
@@ -444,4 +453,237 @@ pub(crate) async fn preseed_pending_cloud_root(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Locale, MobileShellView, seed_showcase_state};
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+    use ui::{Application, HeadlessPlatform, WindowOptions, prelude::*};
+    use ui_tokens::ThemeMode;
+
+    struct LocalTestRuntime(Arc<tokio::runtime::Runtime>);
+
+    impl crate::host_sync_bridge::StoreRuntime for LocalTestRuntime {
+        fn open_store(
+            &self,
+            base_dir: &std::path::Path,
+            peer: &str,
+            space_id: &str,
+        ) -> ClientResult<affine_client::SqliteWorkspaceStore> {
+            self.0.block_on(affine_client::SqliteWorkspaceStore::open(
+                base_dir,
+                "workspace",
+                peer,
+                space_id,
+            ))
+        }
+
+        fn sync_host(
+            &self,
+            store: Arc<affine_client::SqliteWorkspaceStore>,
+            transport: Arc<Mutex<dyn affine_client::HostBridge + Send>>,
+            url: String,
+        ) -> affine_client::SqliteSyncHost {
+            affine_client::SqliteSyncHost::new(store, transport, url, self.0.handle().clone())
+        }
+    }
+
+    #[test]
+    fn host_sync_bridge_open_persists_offline_created_local_docs_and_keeps_cloud_readonly_blocked()
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "affine-mobile-lifecycle-offline-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        let window = app.update(|cx| {
+            crate::register_mobile_fonts(cx).unwrap();
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| {
+                    MobileShellView::new(
+                        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-15"),
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+
+        let mut page = PageDocSession::new("doc-local-content", 9951).unwrap();
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Local Offline Content".into(),
+            },
+            None,
+            None,
+            3_050,
+        )
+        .unwrap();
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            3_050,
+        )
+        .unwrap();
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Kept across lifecycle open".into(),
+            },
+            Some("note"),
+            None,
+            3_050,
+        )
+        .unwrap();
+        let content_update = page.encode_update_v1().unwrap();
+
+        let ws_id = app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    let ws = shell.state.active_workspace_mut();
+                    let scope = ws.scope.clone();
+                    let ws_id = scope.workspace_id.clone();
+                    assert!(crate::state::workspace_account_scope(ws).is_none());
+                    ws.docs_mut().insert(
+                        0,
+                        crate::state::MobileDocRecord {
+                            id: "doc-local-journal".into(),
+                            title: "Local Offline Journal".into(),
+                            body_preview: String::new(),
+                            tags: Vec::new(),
+                            updated_date_ms: Some(3_040),
+                            updated_at_ms: 3_040,
+                            is_favorite: false,
+                            trashed: false,
+                            journal_date: Some("2026-12-15".into()),
+                            primary_mode: crate::state::DocMode::Page,
+                            clock: 1,
+                            outgoing_edges: Vec::new(),
+                            blocks: Vec::new(),
+                        },
+                    );
+                    ws.docs_mut().insert(
+                        0,
+                        crate::state::MobileDocRecord {
+                            id: "doc-local-content".into(),
+                            title: "Local Offline Content".into(),
+                            body_preview: "Kept across lifecycle open".into(),
+                            tags: Vec::new(),
+                            updated_date_ms: Some(3_050),
+                            updated_at_ms: 3_050,
+                            is_favorite: false,
+                            trashed: false,
+                            journal_date: None,
+                            primary_mode: crate::state::DocMode::Page,
+                            clock: 1,
+                            outgoing_edges: Vec::new(),
+                            blocks: Vec::new(),
+                        },
+                    );
+                    ws.set_doc_crdt_update("doc-local-content", content_update);
+                    shell.record_created_editor_docs(
+                        vec![
+                            (
+                                scope.clone(),
+                                ("doc-local-journal".into(), Some("2026-12-15".into())),
+                            ),
+                            (scope, ("doc-local-content".into(), None)),
+                        ],
+                        3_050.0,
+                    );
+
+                    // Mount through the real HostSyncBridge::open path (which sets
+                    // catalog_read_only = true on entry for local workspaces).
+                    let mut host_bridge =
+                        HostSyncBridge::new(Box::new(LocalTestRuntime(Arc::clone(&rt))), &dir);
+                    let key = WorkspaceKey::of(shell.state.active_workspace());
+                    host_bridge.open(shell, key.clone(), 3_100, cx).unwrap();
+                    assert!(!shell.state.active_workspace().catalog_read_only);
+                    assert!(!shell.pending_created_docs.contains_key(&key));
+                    assert!(shell.state.doc_by_id("doc-local-journal").is_some());
+                    assert!(shell.state.doc_by_id("doc-local-content").is_some());
+                    shell.flush_connected_workspace(3_150).unwrap();
+
+                    // Cloud read-only workspace must still refuse registration and return Ok(0).
+                    shell.state.active_workspace_mut().catalog_read_only = true;
+                    let ro_scope = shell.state.active_workspace().scope.clone();
+                    shell.enqueue_scoped_created_docs(vec![(
+                        ro_scope,
+                        ("doc-ro-blocked".into(), None),
+                    )]);
+                    let shared = shell.workspace_bridge.clone().unwrap();
+                    let mut bridge = shared.lock().unwrap();
+                    assert_eq!(
+                        shell
+                            .sync_connected_workspace_bridge(&mut bridge, 3_200)
+                            .unwrap(),
+                        0
+                    );
+                    assert!(shell.pending_created_docs.contains_key(&key));
+                    drop(bridge);
+                    shell.state.active_workspace_mut().catalog_read_only = false;
+                    shell.pending_created_docs.remove(&key);
+                    shell.disconnect_workspace(3_250).unwrap();
+                    ws_id
+                })
+                .unwrap()
+        });
+        drop((window, app));
+
+        // Cold reopen from SQLite must retain both local offline-created docs.
+        let (store2, session2) = rt.block_on(async {
+            let store = affine_client::SqliteWorkspaceStore::open(
+                &dir,
+                "workspace",
+                LOCAL_PEER_DIR,
+                &ws_id,
+            )
+            .await
+            .unwrap();
+            let session = store
+                .load_workspace_session(
+                    LOCAL_SESSION_USER,
+                    9952,
+                    HostKind::Native,
+                    LOCAL_PEER_DIR,
+                    LOCAL_SESSION_URL,
+                    4_000,
+                )
+                .await
+                .unwrap();
+            (Arc::new(store), session)
+        });
+        let mut bridge2 = MobileWorkspaceBridge::new(session2);
+        let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-15");
+        crate::show_session_workspace(&mut state2, bridge2.session());
+        bridge2.sync_into_state(&mut state2, 4_000);
+        let journal = state2
+            .doc_by_id("doc-local-journal")
+            .expect("journal persisted");
+        assert_eq!(journal.journal_date.as_deref(), Some("2026-12-15"));
+        let content = state2
+            .doc_by_id("doc-local-content")
+            .expect("content page persisted");
+        assert_eq!(content.title, "Local Offline Content");
+        rt.block_on(store2.close());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

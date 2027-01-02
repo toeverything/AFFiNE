@@ -13,9 +13,12 @@ use playground::{
     rich_text::RichParagraph,
 };
 
+use super::ExportDocContext;
+
 pub(super) fn document(
     snapshot: &PageSnapshot,
     blobs: &playground::room_client::BlobMap,
+    ctx: &ExportDocContext,
 ) -> Option<String> {
     let root = snapshot.root.as_ref()?;
     let mut output = String::new();
@@ -23,8 +26,31 @@ pub(super) fn document(
     if !title.is_empty() {
         let _ = writeln!(output, "# {}\n", escape(&title.replace(['\r', '\n'], " ")));
     }
-    write_blocks(&root.children, blobs, &mut output);
+    write_blocks(&root.children, blobs, ctx, &mut output);
     (!output.trim().is_empty()).then(|| output.trim_end().to_owned() + "\n")
+}
+
+fn html_escape(text: &str, table_cell: bool) -> String {
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            '"' => output.push_str("&quot;"),
+            '\'' => output.push_str("&#39;"),
+            '\\' if table_cell => output.push_str("&#92;"),
+            '*' if table_cell => output.push_str("&#42;"),
+            '_' if table_cell => output.push_str("&#95;"),
+            '~' if table_cell => output.push_str("&#126;"),
+            '`' if table_cell => output.push_str("&#96;"),
+            '[' if table_cell => output.push_str("&#91;"),
+            ']' if table_cell => output.push_str("&#93;"),
+            '|' if table_cell => output.push_str("&#124;"),
+            _ => output.push(ch),
+        }
+    }
+    output
 }
 
 fn escape(text: &str) -> String {
@@ -83,7 +109,7 @@ fn code_span(body: &str, table_cell: bool) -> String {
     if table_cell
         && before_pipes.any(|part| (part.len() - part.trim_end_matches('\\').len()) % 2 == 1)
     {
-        return format!("<code>{}</code>", escape(body));
+        return format!("<code>{}</code>", html_escape(body, true));
     }
     let marker = fence(body, 1);
     let padding = if body.starts_with('`') || body.ends_with('`') {
@@ -102,9 +128,9 @@ fn code_span(body: &str, table_cell: bool) -> String {
 fn formula(latex: &str, table_cell: bool) -> String {
     let latex = latex.replace(['\r', '\n'], " ");
     if !table_cell {
-        return format!("$${latex}$$");
+        return format!("${latex}$");
     }
-    let mut output = String::from("$$");
+    let mut output = String::from("$");
     let mut chars = latex.chars();
     while let Some(ch) = chars.next() {
         match ch {
@@ -120,16 +146,47 @@ fn formula(latex: &str, table_cell: bool) -> String {
             _ => output.push(ch),
         }
     }
-    output + "$$"
+    output + "$"
 }
 
-fn inline(text: &RichText, table_cell: bool) -> String {
+fn resolve_doc_title<'a>(ctx: &'a ExportDocContext, page_id: &str) -> &'a str {
+    ctx.doc_titles
+        .get(page_id)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Untitled")
+}
+
+fn resolve_doc_url(
+    ctx: &ExportDocContext,
+    page_id: &str,
+    mode: Option<&str>,
+    block_ids: &[String],
+    element_ids: &[String],
+) -> Option<String> {
+    let (origin, ws_id) = ctx.workspace.as_ref()?;
+    let block_refs: Vec<&str> = block_ids.iter().map(String::as_str).collect();
+    let elem_refs: Vec<&str> = element_ids.iter().map(String::as_str).collect();
+    let url = playground::BlockLink::document_url(
+        origin,
+        ws_id,
+        page_id,
+        mode,
+        &block_refs,
+        &elem_refs,
+        false,
+    );
+    sanitize_url(&url)
+}
+
+fn inline(text: &RichText, table_cell: bool, ctx: &ExportDocContext) -> String {
     RichParagraph::from_delta(text.delta.clone())
         .ok()
         .filter(|paragraph| !paragraph.spans().is_empty())
         .map_or_else(
             || escape(&text.plain),
-            |paragraph| spans(&paragraph, table_cell),
+            |paragraph| spans(&paragraph, table_cell, ctx),
         )
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -137,13 +194,47 @@ fn inline(text: &RichText, table_cell: bool) -> String {
 }
 
 /// Renders the marks and keeps the line endings of the source text.
-fn spans(paragraph: &RichParagraph, table_cell: bool) -> String {
+fn spans(paragraph: &RichParagraph, table_cell: bool, ctx: &ExportDocContext) -> String {
     let mut output = String::new();
     for span in paragraph.spans() {
         let raw = &paragraph.display_text()[span.display_bytes.clone()];
         let marks = &span.marks;
         if let Some(latex) = &marks.latex {
             output.push_str(&formula(latex, table_cell));
+            continue;
+        }
+        if let Some(reference) = &marks.reference {
+            let label = reference
+                .alias()
+                .unwrap_or_else(|| resolve_doc_title(ctx, &reference.page_id));
+            let mut rendered = escape(label);
+            for (enabled, marker) in [
+                (marks.italic, "*"),
+                (marks.bold, "**"),
+                (marks.strike, "~~"),
+            ] {
+                if enabled {
+                    rendered = format!("{marker}{rendered}{marker}");
+                }
+            }
+            if marks.underline {
+                rendered = format!("<u>{rendered}</u>");
+            }
+            let (mode, block_ids, element_ids) = match &reference.params {
+                Some(params) => (
+                    params.mode.as_deref(),
+                    params.block_ids.as_slice(),
+                    params.element_ids.as_slice(),
+                ),
+                None => (None, &[][..], &[][..]),
+            };
+            if let Some(url) =
+                resolve_doc_url(ctx, &reference.page_id, mode, block_ids, element_ids)
+            {
+                let _ = write!(output, "[{rendered}]({})", destination(&url));
+            } else {
+                output.push_str(&rendered);
+            }
             continue;
         }
         for line in raw.split_inclusive(['\r', '\n']) {
@@ -168,6 +259,9 @@ fn spans(paragraph: &RichParagraph, table_cell: bool) -> String {
                     rendered = format!("{marker}{rendered}{marker}");
                 }
             }
+            if marks.underline {
+                rendered = format!("<u>{rendered}</u>");
+            }
             if let Some(url) = marks.link.as_deref().and_then(sanitize_url) {
                 let _ = write!(output, "[{rendered}]({})", destination(&url));
             } else {
@@ -189,6 +283,7 @@ fn prefix_lines(output: &mut String, first: &str, next: &str, content: &str) {
 fn write_blocks(
     blocks: &[BlockNode],
     blobs: &playground::room_client::BlobMap,
+    ctx: &ExportDocContext,
     output: &mut String,
 ) {
     let mut previous_list = false;
@@ -200,7 +295,7 @@ fn write_blocks(
         previous_list = is_list;
         match &block.content {
             BlockContent::Note { .. } | BlockContent::Surface { .. } => {
-                write_blocks(&block.children, blobs, output);
+                write_blocks(&block.children, blobs, ctx, output);
                 continue;
             }
             BlockContent::List {
@@ -221,7 +316,7 @@ fn write_blocks(
                     _ => "- ".into(),
                 };
                 let indent = " ".repeat(marker.len());
-                let text = inline(text, false);
+                let text = inline(text, false, ctx);
                 let task = match (kind, checked) {
                     (ListType::Todo, true) => "[x] ",
                     (ListType::Todo, false) => "[ ] ",
@@ -229,7 +324,7 @@ fn write_blocks(
                 };
                 prefix_lines(output, &format!("{marker}{task}"), &indent, &text);
                 let mut children = String::new();
-                write_blocks(&block.children, blobs, &mut children);
+                write_blocks(&block.children, blobs, ctx, &mut children);
                 for line in children.trim_end().lines() {
                     let _ = writeln!(output, "{indent}{line}");
                 }
@@ -251,7 +346,7 @@ fn write_blocks(
                 } else {
                     ""
                 };
-                prefix_lines(output, heading, next, &inline(text, false));
+                prefix_lines(output, heading, next, &inline(text, false, ctx));
             }
             BlockContent::Code { text, language, .. } => {
                 let marker = fence(text, 3);
@@ -263,12 +358,21 @@ fn write_blocks(
                 let _ = writeln!(output, "{marker}{lang}\n{text}\n{marker}");
             }
             BlockContent::Divider => output.push_str("---\n"),
-            BlockContent::Callout { text, .. } => {
-                let mut content = inline(text, false);
+            BlockContent::Callout { icon, text, .. } => {
+                let mut content = String::new();
+                let icon = icon.trim();
+                let body = inline(text, false, ctx);
+                if !icon.is_empty() {
+                    content.push_str(&escape(icon));
+                    if !body.is_empty() {
+                        content.push(' ');
+                    }
+                }
+                content.push_str(&body);
                 if !content.is_empty() {
                     content.push_str("\n\n");
                 }
-                write_blocks(&block.children, blobs, &mut content);
+                write_blocks(&block.children, blobs, ctx, &mut content);
                 prefix_lines(
                     output,
                     "> ",
@@ -278,17 +382,17 @@ fn write_blocks(
                 output.push('\n');
                 continue;
             }
-            BlockContent::Table(table) => write_table(table, output),
+            BlockContent::Table(table) => write_table(table, ctx, output),
             BlockContent::Database(data) => {
                 let mut wrote = false;
                 if !data.title.is_empty() {
-                    let title = inline(&data.title, false);
+                    let title = inline(&data.title, false, ctx);
                     if !title.trim().is_empty() {
                         let _ = writeln!(output, "## {title}\n");
                         wrote = true;
                     }
                 }
-                if write_database_table(data, output) {
+                if write_database_table(data, ctx, output) {
                     wrote = true;
                 }
                 if wrote {
@@ -303,7 +407,7 @@ fn write_blocks(
                     caption.as_str()
                 };
                 if label.trim().is_empty() {
-                    write_blocks(&block.children, blobs, output);
+                    write_blocks(&block.children, blobs, ctx, output);
                     continue;
                 }
                 let _ = writeln!(output, "{}", escape(label));
@@ -315,19 +419,20 @@ fn write_blocks(
                 page_id, caption, ..
             } => {
                 let label = if !caption.trim().is_empty() {
-                    caption.as_str()
+                    caption.trim()
                 } else {
-                    page_id.as_str()
+                    resolve_doc_title(ctx, page_id)
                 };
-                if label.trim().is_empty() {
-                    write_blocks(&block.children, blobs, output);
-                    continue;
+                let escaped = escape(label);
+                if let Some(url) = resolve_doc_url(ctx, page_id, None, &[], &[]) {
+                    let _ = writeln!(output, "[{escaped}]({})", destination(&url));
+                } else {
+                    let _ = writeln!(output, "{escaped}");
                 }
-                let _ = writeln!(output, "{}", escape(label));
             }
             BlockContent::SurfaceRef { caption, .. } => {
                 if caption.trim().is_empty() {
-                    write_blocks(&block.children, blobs, output);
+                    write_blocks(&block.children, blobs, ctx, output);
                     continue;
                 }
                 let _ = writeln!(output, "{}", escape(caption));
@@ -372,16 +477,16 @@ fn write_blocks(
                 let _ = writeln!(output, "$$\n{latex}\n$$");
             }
             _ => {
-                write_blocks(&block.children, blobs, output);
+                write_blocks(&block.children, blobs, ctx, output);
                 continue;
             }
         }
         output.push('\n');
-        write_blocks(&block.children, blobs, output);
+        write_blocks(&block.children, blobs, ctx, output);
     }
 }
 
-fn write_table(table: &TableData, output: &mut String) {
+fn write_table(table: &TableData, ctx: &ExportDocContext, output: &mut String) {
     if table.columns.is_empty() {
         return;
     }
@@ -391,7 +496,7 @@ fn write_table(table: &TableData, output: &mut String) {
             let cell = table
                 .cells
                 .get(&(row.row_id.clone(), column.column_id.clone()))
-                .map_or_else(String::new, |cell| inline(&cell.text, true));
+                .map_or_else(String::new, |cell| inline(&cell.text, true, ctx));
             let _ = write!(output, " {cell} |");
         }
         output.push('\n');
@@ -441,15 +546,16 @@ fn database_cell_markdown(
     column: &DatabaseColumn,
     options: &[DatabaseSelectOption],
     cell: Option<&DatabaseCellValue>,
+    ctx: &ExportDocContext,
 ) -> String {
     if column.column_type == "title" {
-        return inline(&row.title, true);
+        return inline(&row.title, true, ctx);
     }
     match cell {
         Some(cell) if matches!(column.column_type.as_str(), "date" | "number" | "progress") => {
             escape_table_text(&format_database_number(column, cell))
         }
-        Some(DatabaseCellValue::RichText(text)) => inline(text, true),
+        Some(DatabaseCellValue::RichText(text)) => inline(text, true, ctx),
         Some(DatabaseCellValue::Text(text)) if column.column_type == "select" => {
             escape_table_text(lookup_database_option(options, text))
         }
@@ -470,7 +576,7 @@ fn database_cell_markdown(
     }
 }
 
-fn write_database_table(data: &DatabaseData, output: &mut String) -> bool {
+fn write_database_table(data: &DatabaseData, ctx: &ExportDocContext, output: &mut String) -> bool {
     let has_title = data
         .columns
         .iter()
@@ -499,11 +605,11 @@ fn write_database_table(data: &DatabaseData, output: &mut String) -> bool {
     for row in &data.rows {
         output.push('|');
         if !has_title {
-            let _ = write!(output, " {} |", inline(&row.title, true));
+            let _ = write!(output, " {} |", inline(&row.title, true, ctx));
         }
         for (column, options) in data.columns.iter().zip(&select_options) {
             let cell = data.cells.get(&(row.row_id.clone(), column.id.clone()));
-            let rendered = database_cell_markdown(row, column, options, cell);
+            let rendered = database_cell_markdown(row, column, options, cell, ctx);
             let _ = write!(output, " {rendered} |");
         }
         output.push('\n');

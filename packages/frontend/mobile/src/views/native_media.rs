@@ -451,6 +451,9 @@ impl MobileShellView {
             .then(|| Arc::clone(&bytes));
         // Keep sync from reading the blob before the editor accepts it.
         let mut bridge = shared.lock().unwrap_or_else(|error| error.into_inner());
+        if !bridge.can_write_active_workspace(&self.state) {
+            return false;
+        }
         let peer = affine_store::sqlite::resolve_peer_key(
             key.account.as_ref(),
             None,

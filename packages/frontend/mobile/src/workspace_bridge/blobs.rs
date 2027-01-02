@@ -607,6 +607,11 @@ impl MobileWorkspaceBridge {
         bytes: Arc<Vec<u8>>,
         peer: &str,
     ) -> ClientResult<bool> {
+        if !self.session_allows_write() {
+            return Err(affine_client::ClientError::Store(
+                "workspace permission revoked".into(),
+            ));
+        }
         let awaiting_removal = self.rejected_picked_blobs.contains(&record.key);
         let size = bytes.len() as u64;
         let created = host.save_local_with(|runtime, store| {

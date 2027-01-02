@@ -498,7 +498,7 @@ impl MobileShellView {
         changed
     }
 
-    fn create_showcase_linked_doc(&mut self, parent: &str, time: i64, now: f64) -> bool {
+    fn create_showcase_linked_doc(&mut self, parent: &str, time: i64, _now: f64) -> bool {
         use blocksuite_playground_doc::{
             read::BlockContent, refs::extract_outbound_doc_refs, session::PageDocSession,
             try_random_client_id,
@@ -526,14 +526,16 @@ impl MobileShellView {
         let Some((mut page, note)) = parent_page() else {
             return false;
         };
-        let child = self
-            .state
-            .create_doc_with_placement(None, true, DirectKind::Home, now);
-        if child.is_empty() {
+        let Ok(block) = crate::state_ops::random_entity_id("p") else {
+            return false;
+        };
+        let Ok(child) = crate::state_ops::random_entity_id("doc") else {
+            return false;
+        };
+        if self.state.active_workspace().doc(&child).is_some() {
             return false;
         }
-        let _ = (|| {
-            let block = crate::state_ops::random_entity_id("p").ok()?;
+        let linked = (|| {
             affine_client::links::append_linked_doc(
                 &mut page,
                 &note,
@@ -544,15 +546,45 @@ impl MobileShellView {
             .ok()??;
             let edges = extract_outbound_doc_refs(&page.read_page_snapshot().ok()?);
             let bytes = page.encode_update_v1().ok()?;
-            let ws = self.state.active_workspace_mut();
-            ws.set_doc_crdt_update(parent, bytes);
-            let doc = ws.doc_mut(parent)?;
+            Some((edges, bytes))
+        })();
+        let Some((edges, bytes)) = linked else {
+            return false;
+        };
+        let ws = self.state.active_workspace_mut();
+        if ws.doc(parent).is_none() {
+            return false;
+        }
+        ws.docs_mut().insert(
+            0,
+            crate::state::MobileDocRecord {
+                id: child.clone(),
+                title: String::new(),
+                body_preview: String::new(),
+                tags: Vec::new(),
+                updated_date_ms: Some(time),
+                updated_at_ms: time,
+                is_favorite: false,
+                trashed: false,
+                journal_date: None,
+                primary_mode: crate::state::DocMode::Page,
+                clock: 1,
+                outgoing_edges: Vec::new(),
+                blocks: Vec::new(),
+            },
+        );
+        ws.doc_created_ms.insert(child.clone(), time);
+        ws.link_graph.replace_edges(&child, Vec::new(), 1);
+        ws.summary.doc_count = ws.active_doc_count();
+        ws.set_doc_crdt_update(parent, bytes);
+        if let Some(doc) = ws.doc_mut(parent) {
             doc.outgoing_edges.clone_from(&edges);
             doc.clock += 1;
             let clock = doc.clock;
             ws.link_graph.replace_edges(parent, edges, clock);
-            Some(())
-        })();
+        }
+        self.state
+            .open_doc(&child, affine_client::Origin::Direct(DirectKind::Home));
         true
     }
 }

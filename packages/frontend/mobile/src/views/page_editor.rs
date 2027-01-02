@@ -393,6 +393,11 @@ impl EmbeddedPageEditor {
                     // keeps the edit for the next tick.
                     if let Some(shared) = &shell.workspace_bridge
                         && let Ok(mut bridge) = try_workspace_bridge(shared)
+                        && bridge.can_write_active_doc(
+                            &shell.state,
+                            shell.state.active_workspace_id(),
+                            &active_doc_id,
+                        )
                         && bridge.session().is_doc_loaded(&active_doc_id)
                     {
                         let _ = if let Some(diff) = maybe_diff.as_deref() {

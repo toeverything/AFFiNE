@@ -52,6 +52,7 @@ pub(super) fn render_public_doc(
             .child(
                 svg()
                     .data(icons::ARROW_LEFT_SMALL.svg.as_bytes())
+                    .mirror_in_rtl(true)
                     .w(px(24.0))
                     .h(px(24.0))
                     .text_color(palette.text_primary),
