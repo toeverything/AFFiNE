@@ -23,6 +23,10 @@ pub struct SyncUser {
 /// either PostgreSQL cookie sessions or custom session resolution.
 #[async_trait]
 pub trait SyncSessionAuthenticator: Send + Sync + 'static {
+  async fn allowed_origins(&self) -> Option<Vec<String>> {
+    None
+  }
+
   async fn authenticate(&self, headers: &HeaderMap) -> Result<SyncUser, SyncError>;
 }
 

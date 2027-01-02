@@ -107,6 +107,288 @@ async fn drop_empty_prisma_table(db_url: &str) {
 }
 
 #[test]
+fn selfhosted_startup_config_and_admin_overrides() {
+  let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
+  let template = cluster
+    .ensure_template(&MigrationSet {
+      migrations: vec![],
+      digest: "config027600000001".into(),
+    })
+    .unwrap();
+  let lease = cluster.lease(&template, DEFAULT_LEASE_TTL).unwrap();
+  let runtime = tokio::runtime::Builder::new_multi_thread()
+    .enable_all()
+    .build()
+    .unwrap();
+  runtime.block_on(async {
+    let dir = TempDirGuard::new("affine-startup-config");
+    let path = dir.0.join("config.json");
+    let file = json!({
+      "indexer": { "enabled": false, "provider": { "endpoint": "http://example.test:9200", "username": "example", "password": "test" } }
+    });
+    std::fs::write(&path, file.to_string()).unwrap();
+    let cli = ServerCli {
+      database_url: lease.url().to_owned(), config_path: Some(path.clone()),
+      ..ServerCli::default()
+    };
+    drop_empty_prisma_table(lease.url()).await;
+    affine_server::run_migrate(&cli).await.unwrap();
+    let boot = |settings: ServerCli| async move {
+      build_server(
+        &settings,
+        Arc::new(ProTestExtension { inner: CommunityExtension::new(), allow_cloud: true, selfhosted_pro: false }),
+        CancellationToken::new(),
+      ).await.unwrap()
+    };
+
+    let (first, second) = tokio::join!(boot(cli.clone()), boot(cli.clone()));
+    let key = first.state.auth.config().private_key.clone();
+    assert!(!key.is_empty());
+    assert_eq!(&key, &second.state.auth.config().private_key);
+    assert_eq!(first.state.app_config.get_internal_private_key().await.unwrap(), Some(key.clone()));
+    let pool = first.state.db.pool();
+    let persisted: serde_json::Value = sqlx::query_scalar("SELECT value FROM public.app_configs WHERE id = 'crypto.privateKey'")
+      .fetch_one(pool).await.unwrap();
+    assert_eq!(persisted, json!(key));
+    assert_eq!(boot(cli.clone()).await.state.auth.config().private_key, key);
+
+    for (id, value) in [
+      ("server", json!({"externalUrl": "https://old.example.test", "hosts": ["alias.example.test"], "name": "Example"})),
+      ("server.externalUrl", json!("https://db.example.test/sub/")),
+      ("indexer", json!({"enabled": false, "provider": {"type": "elasticsearch"}})),
+      ("indexer.enabled", json!(true)),
+      ("crypto.privateKey", json!("example-key \n ")),
+    ] {
+      sqlx::query("INSERT INTO public.app_configs (id, value, created_at, updated_at) VALUES ($1, $2, now(), now())
+        ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value")
+        .bind(id).bind(value).execute(pool).await.unwrap();
+    }
+    for (id, value) in [("server.host", json!("stale.example.test")), ("server.https", json!(true)), ("server.path", json!("/stale"))] {
+      sqlx::query("INSERT INTO public.app_configs (id, value, created_at, updated_at) VALUES ($1, $2, now(), now())")
+        .bind(id).bind(value).execute(pool).await.unwrap();
+    }
+    for (file_server, cli_host, cli_https, expected) in [
+      (json!({}), Some("cli.example.test"), None, "http://cli.example.test"),
+      (json!({}), None, Some(false), "http://localhost:3010"),
+      (json!({"host": "file.example.test"}), None, None, "http://file.example.test"),
+      (json!({"https": false}), None, None, "http://localhost:3010"),
+      (json!({"path": "/"}), None, None, "http://localhost:3010"),
+    ] {
+      let mut source = file.clone();
+      source["server"] = file_server;
+      std::fs::write(&path, source.to_string()).unwrap();
+      let configured = boot(ServerCli { host: cli_host.map(str::to_owned), https: cli_https, ..cli.clone() }).await;
+      assert_eq!(configured.state.config.load().external_url, expected);
+      assert_eq!(configured.state.app_config.get_effective_app_config().await.unwrap()["server"]["externalUrl"], expected);
+    }
+    std::fs::write(&path, file.to_string()).unwrap();
+    let selfhosted = boot(cli.clone()).await;
+    assert!(selfhosted.state.search.enabled());
+    let cfg = selfhosted.state.config.load();
+    assert_eq!(cfg.external_url, "https://db.example.test/sub");
+    assert_eq!(cfg.app_config_baseline.server.host, "db.example.test");
+    assert_eq!(cfg.app_config_baseline.server.path, "/sub");
+    assert!(cfg.https);
+    assert_eq!(cfg.server_name, "Example");
+    assert_eq!(selfhosted.state.app_config.effective_server_hosts().await, ["alias.example.test"]);
+    let mut with_file_key = file.clone();
+    with_file_key["crypto"] = json!({"privateKey": "example-key"});
+    with_file_key["server"] = json!({"externalUrl": "https://file.example.test", "hosts": ["file-alias.example.test"]});
+    std::fs::write(&path, with_file_key.to_string()).unwrap();
+    let file_boot = boot(cli.clone()).await;
+    assert_eq!(file_boot.state.config.load().external_url, "https://file.example.test");
+    assert_eq!(file_boot.state.app_config.effective_server_hosts().await, ["file-alias.example.test"]);
+    let preferred = boot(ServerCli {
+      external_url: Some("http://cli.example.test".into()), search_enabled: Some(false),
+      search_provider: Some("embedded".into()), private_key: Some("environment-key".into()),
+      ..cli.clone()
+    }).await;
+    assert_eq!(preferred.state.config.load().external_url, "http://cli.example.test");
+    assert!(!preferred.state.search.enabled());
+    assert_eq!(preferred.state.auth.config().private_key, "example-key \n ");
+    assert_eq!(preferred.state.app_config.get_internal_private_key().await.unwrap().as_deref(), Some("example-key \n "));
+    assert_eq!(preferred.state.app_config.get_effective_app_config().await.unwrap()["server"]["externalUrl"], "http://cli.example.test");
+
+    with_file_key.as_object_mut().unwrap().remove("server");
+    std::fs::write(&path, with_file_key.to_string()).unwrap();
+    let cloud = boot(ServerCli { deployment_mode: DeploymentModeArg::Cloud, role: Some(RoleArg::Graphql), ..cli.clone() }).await;
+    assert!(!cloud.state.search.enabled());
+    assert_eq!(cloud.state.auth.config().private_key, "example-key");
+    assert_eq!(cloud.state.config.load().external_url, "http://localhost:3010");
+    assert!(cloud.state.app_config.effective_server_hosts().await.is_empty());
+
+    for (key, value) in [
+      ("server.externalUrl", json!("https://admin.example.test")),
+      ("server.hosts", json!(["admin-alias.example.test"])),
+      ("indexer.enabled", json!(false)),
+      ("indexer.provider.password", json!("test-new")),
+    ] {
+      let update = [AppConfigUpdate { key: key.into(), value: Some(value) }];
+      assert!(cloud.state.app_config.update_app_config(None, &update).await.is_err(), "{key}");
+      let effective = selfhosted.state.app_config.update_app_config(None, &update).await.unwrap();
+      assert!(effective.pointer("/indexer/provider/password").is_none());
+    }
+    assert_eq!(selfhosted.state.app_config.effective_server_hosts().await, ["admin-alias.example.test"]);
+    assert!(selfhosted.state.search.enabled());
+    use tower::ServiceExt as _;
+    for (origin, expected) in [
+      ("https://alias.example.test", http::StatusCode::FORBIDDEN),
+      ("https://admin-alias.example.test", http::StatusCode::NO_CONTENT),
+    ] {
+      let response = selfhosted.router.clone().oneshot(
+        http::Request::builder().method("OPTIONS").uri("/sub/socket.io/")
+          .header(http::header::ORIGIN, origin).body(axum::body::Body::empty()).unwrap(),
+      ).await.unwrap();
+      assert_eq!(response.status(), expected, "{origin}");
+    }
+    let restarted = boot(cli.clone()).await;
+    assert!(!restarted.state.search.enabled());
+    assert_eq!(restarted.state.config.load().external_url, "https://admin.example.test");
+
+    std::fs::write(&path, "{}").unwrap();
+    sqlx::query("DELETE FROM public.app_configs WHERE id = 'indexer' OR id LIKE 'indexer.%'")
+      .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO public.app_configs (id, value, updated_at) VALUES
+      ('indexer.enabled', 'false', now()), ('indexer.provider.type', '\"elasticsearch\"', now())")
+      .execute(pool).await.unwrap();
+    let disabled = boot(cli.clone()).await;
+    assert!(!disabled.state.search.enabled());
+    for (key, value) in [
+      ("indexer.enabled", json!(true)),
+      ("indexer.provider.type", json!("invalid")),
+    ] {
+      let err = disabled.state.app_config.update_app_config(None, &[AppConfigUpdate {
+        key: key.into(), value: Some(value)
+      }]).await.unwrap_err();
+      assert!(matches!(err, server_types::DomainError::Validation(_)));
+    }
+    let stored = disabled.state.app_config.get_effective_app_config().await.unwrap();
+    assert_eq!(stored["indexer"]["enabled"], false);
+    assert_eq!(stored["indexer"]["provider"]["type"], "elasticsearch");
+    sqlx::query("DELETE FROM public.app_configs WHERE id = 'crypto.privateKey'").execute(pool).await.unwrap();
+    std::fs::write(&path, file.to_string()).unwrap();
+    std::fs::write(dir.0.join("private.key"), " disk-key \n").unwrap();
+    let disk = boot(cli).await;
+    assert_eq!(disk.state.auth.config().private_key, " disk-key \n");
+  });
+}
+
+#[test]
+fn indexer_admin_validation_uses_startup_environment_and_role() {
+  use clap::Parser as _;
+
+  const CASE_ENV: &str = "AFFINE_INDEXER_ADMIN_TEST_CASE";
+  if let Ok(case) = std::env::var(CASE_ENV) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+      .enable_all()
+      .build()
+      .unwrap();
+    runtime.block_on(async {
+      let cli = ServerCli::try_parse_from(["affine-server"]).unwrap();
+      drop_empty_prisma_table(&cli.database_url).await;
+      affine_server::run_migrate(&cli).await.unwrap();
+      let built = build_server(&cli, Arc::new(CommunityExtension::new()), CancellationToken::new())
+        .await
+        .unwrap();
+      let app = &built.state.app_config;
+      let valid = case == "endpoint";
+      let input = [("indexer".into(), "enabled".into(), Some(json!(true)), false)];
+      let dry_run = app.validate_app_config(&input).await.unwrap();
+      assert_eq!(dry_run[0].valid, valid, "{case}: {:?}", dry_run[0].error);
+      let saved = app
+        .update_app_config(
+          None,
+          &[AppConfigUpdate {
+            key: "indexer.enabled".into(),
+            value: Some(json!(true)),
+          }],
+        )
+        .await;
+      if valid {
+        saved.unwrap();
+      } else {
+        let reason = if case == "split-role" {
+          "--role allinone"
+        } else {
+          "HTTP or HTTPS endpoint"
+        };
+        assert!(
+          dry_run[0].error.as_deref().is_some_and(|error| error.contains(reason)),
+          "{case}"
+        );
+        assert!(
+          matches!(saved, Err(server_types::DomainError::Validation(error)) if error.contains(reason)),
+          "{case}"
+        );
+      }
+      let stored: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM public.app_configs WHERE id = 'indexer.enabled'")
+          .fetch_optional(built.state.db.pool())
+          .await
+          .unwrap();
+      assert_eq!(stored, valid.then_some(json!(true)), "{case}");
+    });
+    return;
+  }
+
+  let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
+  let template = cluster
+    .ensure_template(&MigrationSet {
+      migrations: vec![],
+      digest: "indexer027600000001".into(),
+    })
+    .unwrap();
+  let dir = TempDirGuard::new("affine-indexer-env");
+  let path = dir.0.join("config.json");
+  for (case, role, file, override_) in [
+    (
+      "missing-endpoint",
+      "allinone",
+      json!({}),
+      Some(("AFFINE_INDEXER_PROVIDER", "elasticsearch")),
+    ),
+    (
+      "endpoint",
+      "allinone",
+      json!({"indexer": {"provider": "elasticsearch"}}),
+      Some(("AFFINE_SEARCH_ENDPOINT", "https://search.example.test")),
+    ),
+    ("split-role", "graphql", json!({}), None),
+  ] {
+    let lease = cluster.lease(&template, DEFAULT_LEASE_TTL).unwrap();
+    std::fs::write(&path, file.to_string()).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+      .args(["--exact", "indexer_admin_validation_uses_startup_environment_and_role"])
+      .env(CASE_ENV, case)
+      .env("DATABASE_URL", lease.url())
+      .env("AFFINE_CONFIG_PATH", &path)
+      .env("AFFINE_SERVER_ROLE", role)
+      .env("AFFINE_DEPLOYMENT_MODE", "selfhosted");
+    for key in [
+      "AFFINE_INDEXER_ENABLED",
+      "AFFINE_INDEXER_PROVIDER",
+      "AFFINE_INDEXER_ENDPOINT",
+      "AFFINE_SEARCH_ENABLED",
+      "AFFINE_SEARCH_PROVIDER",
+      "AFFINE_SEARCH_ENDPOINT",
+    ] {
+      child.env_remove(key);
+    }
+    if let Some((key, value)) = override_ {
+      child.env(key, value);
+    }
+    let output = child.output().unwrap();
+    assert!(
+      output.status.success(),
+      "{case}: {} {}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+  }
+}
+
+#[test]
 fn migrate_subcommand_readonly_roles_and_runtime_config_guards() {
   let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
   let migrations = MigrationSet {
@@ -1104,7 +1386,7 @@ fn server_version_and_channel_propagate_to_info_and_server_config() {
 
     for (version_in, channel_in, expected_version, expected_channel) in [
       ("0.27.6", Some("beta"), "0.27.6", "beta"),
-      ("", None, "0.27.5", "canary"),
+      ("", None, "0.27.6", "canary"),
     ] {
       let stop = CancellationToken::new();
       let srv = serve_with_extension(

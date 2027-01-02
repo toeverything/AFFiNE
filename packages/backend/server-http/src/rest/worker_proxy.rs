@@ -466,20 +466,10 @@ pub(crate) async fn allowed_origins_for_state_async(state: &RouterState, scope: 
     out.push(o.to_owned());
   }
   push_normalized_origin(&mut out, &cfg.external_url, &scheme, None);
-  let eff = state.app.app_config.get_effective_app_config_arc().await.ok();
-  if let Some(hosts) = eff
-    .as_ref()
-    .and_then(|v| v.pointer("/server/hosts"))
-    .and_then(Value::as_array)
-  {
-    for h in hosts.iter().filter_map(Value::as_str) {
-      push_normalized_origin(&mut out, h, &scheme, default_port);
-    }
-  } else {
-    for h in &cfg.app_config_baseline.server.hosts {
-      push_normalized_origin(&mut out, h, &scheme, default_port);
-    }
+  for host in super::effective_server_hosts(&state.app).await {
+    push_normalized_origin(&mut out, &host, &scheme, default_port);
   }
+  let eff = state.app.app_config.get_effective_app_config_arc().await.ok();
   if scope == CorsOriginScope::Telemetry {
     for o in &cfg.telemetry_allowed_origins {
       push_normalized_origin(&mut out, o, &scheme, None);

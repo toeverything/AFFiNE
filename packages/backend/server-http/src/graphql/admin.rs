@@ -870,6 +870,8 @@ pub(crate) async fn resolve_validate_app_config(
     state
       .app_config
       .validate_app_config(&items)
+      .await
+      .map_err(|e| domain_error_to_graphql(&e))?
       .into_iter()
       .map(|r| AppConfigValidateResult {
         module: r.module,

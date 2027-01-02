@@ -467,31 +467,56 @@ fn admin_user_lifecycle_ban_recreate_import_refusal_and_features() {
 }
 
 #[test]
-fn validate_app_config_is_dry_run_redacts_secrets_and_blocks_indexer_env_keys() {
+fn validate_app_config_is_dry_run_and_redacts_secrets_in_both_deployments() {
   with_migrated_db(|db_url| async move {
-    let db = connect_db(&db_url).await;
-    let state = AppState::new(
-      db.clone(),
-      None,
-      RuntimeConfig {
-        role: ServerRole::Allinone,
-        app_config_baseline: server_domain::app_config::RuntimeAppConfigBaseline {
-          file_json: json!({ "flags": { "allowGuestDemoWorkspace": true } }),
-          redis_url_env_set: true,
-          redis_url_has_password: false,
-          ..Default::default()
+    let fixture_db = connect_db(&db_url).await;
+    let (_, admin_cookie) = seed_user_with_cookie(&fixture_db, "cfg-admin@affine.test", "Admin", true).await;
+    for selfhosted in [true, false] {
+      let db = ServerDb::connect(DbConfig {
+        database_url: db_url.clone(),
+        channel: "canary".into(),
+        role: if selfhosted {
+          ServerRole::Allinone
+        } else {
+          ServerRole::Graphql
         },
-        ..RuntimeConfig::default()
-      },
-      Arc::new(CommunityExtension::new()),
-    );
-    let app = build_router(state);
-    let (_admin_id, admin_cookie) = seed_user_with_cookie(&db, "cfg-admin@affine.test", "Admin", true).await;
+        selfhosted,
+        max_connections: 4,
+        statement_timeout_ms: 5_000,
+        tier_permits: [4, 2, 2, 1],
+      })
+      .await
+      .unwrap();
+      let state = AppState::new(
+        db.clone(),
+        None,
+        RuntimeConfig {
+          role: if selfhosted {
+            ServerRole::Allinone
+          } else {
+            ServerRole::Graphql
+          },
+          deployment_mode: if selfhosted {
+            server_types::DeploymentMode::Selfhosted
+          } else {
+            server_types::DeploymentMode::Cloud
+          },
+          app_config_baseline: server_domain::app_config::RuntimeAppConfigBaseline {
+            file_json: json!({ "flags": { "allowGuestDemoWorkspace": true } }),
+            redis_url_env_set: true,
+            redis_url_has_password: false,
+            ..Default::default()
+          },
+          ..RuntimeConfig::default()
+        },
+        Arc::new(CommunityExtension::new()),
+      );
+      let app = build_router(state);
 
-    let (_, val_resp) = post_graphql(
-      &app,
-      Some(&admin_cookie),
-      r#"{
+      let (_, val_resp) = post_graphql(
+        &app,
+        Some(&admin_cookie),
+        r#"{
         validateAppConfig(updates: [
           { module: "flags", key: "allowGuestDemoWorkspace", value: false },
           { module: "indexer", key: "enabled", value: true },
@@ -501,62 +526,92 @@ fn validate_app_config_is_dry_run_redacts_secrets_and_blocks_indexer_env_keys() 
           { module: "flags", key: "doesNotExistKey", value: true }
         ]) { module key value valid error }
       }"#,
-      json!({}),
-    )
-    .await;
-    assert!(val_resp["errors"].is_null(), "validateAppConfig errors: {val_resp}");
-    let results = val_resp["data"]["validateAppConfig"].as_array().unwrap();
-    assert_eq!(results.len(), 6);
-    assert_eq!(results[0]["valid"], true);
-    assert_eq!(results[0]["value"], false);
-    assert_eq!(results[1]["valid"], false, "indexer.* env-only key must be rejected");
-    assert_eq!(results[2]["valid"], true);
-    assert!(results[2]["value"].is_null(), "secret value must be redacted");
-    assert!(results[3]["value"].is_null(), "secret value must be redacted on error");
-    assert_eq!(results[4]["valid"], false, "missing value when !clear must be rejected");
-    assert_eq!(results[5]["valid"], false, "unknown key must be rejected");
+        json!({}),
+      )
+      .await;
+      assert!(val_resp["errors"].is_null(), "validateAppConfig errors: {val_resp}");
+      let results = val_resp["data"]["validateAppConfig"].as_array().unwrap();
+      assert_eq!(results.len(), 6);
+      assert_eq!(results[0]["valid"], true);
+      assert_eq!(results[0]["value"], false);
+      assert_eq!(results[1]["valid"], selfhosted);
+      assert_eq!(results[2]["valid"], selfhosted);
+      assert!(results[2]["value"].is_null(), "secret value must be redacted");
+      assert!(results[3]["value"].is_null(), "secret value must be redacted on error");
+      assert_eq!(results[4]["valid"], false, "missing value when !clear must be rejected");
+      assert_eq!(results[5]["valid"], false, "unknown key must be rejected");
 
-    // Zero DB writes from dry-run validateAppConfig.
-    let db_rows: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM app_configs")
-      .fetch_one(db.pool())
-      .await
-      .unwrap();
-    assert_eq!(db_rows, 0, "validateAppConfig must perform zero DB writes");
+      let (_, indexer) = post_graphql(
+        &app,
+        Some(&admin_cookie),
+        r#"{
+      missing: validateAppConfig(updates: [
+        { module: "indexer", key: "enabled", value: true },
+        { module: "indexer", key: "provider.type", value: "elasticsearch" }
+      ]) { valid }
+      badType: validateAppConfig(updates: [
+        { module: "indexer", key: "provider.type", value: "unknown" }
+      ]) { valid }
+      paired: validateAppConfig(updates: [
+        { module: "indexer", key: "enabled", value: true },
+        { module: "indexer", key: "provider", value: {
+          type: "elasticsearch", endpoint: "https://search.example.test", password: "super-secret-pass"
+        } }
+      ]) { valid value }
+    }"#,
+        json!({}),
+      )
+      .await;
+      assert!(indexer["errors"].is_null(), "{indexer}");
+      assert_eq!(indexer["data"]["missing"][0]["valid"], false);
+      assert_eq!(indexer["data"]["badType"][0]["valid"], false);
+      assert_eq!(indexer["data"]["paired"][0]["valid"], selfhosted);
+      assert_eq!(indexer["data"]["paired"][1]["valid"], selfhosted);
+      assert!(!indexer.to_string().contains("super-secret-pass"));
 
-    // Effective appConfig still has default true.
-    let (_, cfg_resp) = post_graphql(&app, Some(&admin_cookie), "{ appConfig appConfigMetadata }", json!({})).await;
-    assert!(cfg_resp["errors"].is_null(), "appConfigMetadata errors: {cfg_resp}");
-    assert_eq!(cfg_resp["data"]["appConfig"]["flags"]["allowGuestDemoWorkspace"], true);
-    assert_eq!(
-      cfg_resp["data"]["appConfigMetadata"]["flags"]["allowGuestDemoWorkspace"]["source"], "file",
-      "explicitly configured file key matching default value must still report source=file"
-    );
-    assert_eq!(
-      cfg_resp["data"]["appConfigMetadata"]["redis"]["password"]["source"],
-      "environment"
-    );
-    assert_eq!(
-      cfg_resp["data"]["appConfigMetadata"]["redis"]["password"]["configured"], false,
-      "passwordless REDIS_URL must report configured=false for redis.password"
-    );
-    assert_ne!(
-      cfg_resp["data"]["appConfigMetadata"]["redis"]["ioredis"]["source"], "environment",
-      "redis.ioredis must not be reported as environment"
-    );
-    assert_eq!(
-      cfg_resp["data"]["appConfigMetadata"]["indexer"]["enabled"]["settable"],
-      false
-    );
-    assert!(
-      cfg_resp["data"]["appConfigMetadata"]["mailer"]["SMTP"]["password"]["configured"].is_boolean(),
-      "secret metadata must expose configured boolean"
-    );
-    assert!(
-      !cfg_resp.to_string().contains("super-secret-pass"),
-      "secret value must never appear in responses"
-    );
+      // Zero DB writes from dry-run validateAppConfig.
+      let db_rows: i64 = sqlx::query_scalar("SELECT COUNT(*)::bigint FROM app_configs")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+      assert_eq!(db_rows, 0, "validateAppConfig must perform zero DB writes");
 
-    db.pool().close().await;
+      // Effective appConfig still has default true.
+      let (_, cfg_resp) = post_graphql(&app, Some(&admin_cookie), "{ appConfig appConfigMetadata }", json!({})).await;
+      assert!(cfg_resp["errors"].is_null(), "appConfigMetadata errors: {cfg_resp}");
+      assert_eq!(cfg_resp["data"]["appConfig"]["flags"]["allowGuestDemoWorkspace"], true);
+      assert_eq!(
+        cfg_resp["data"]["appConfigMetadata"]["flags"]["allowGuestDemoWorkspace"]["source"], "file",
+        "explicitly configured file key matching default value must still report source=file"
+      );
+      assert_eq!(
+        cfg_resp["data"]["appConfigMetadata"]["redis"]["password"]["source"],
+        "environment"
+      );
+      assert_eq!(
+        cfg_resp["data"]["appConfigMetadata"]["redis"]["password"]["configured"], false,
+        "passwordless REDIS_URL must report configured=false for redis.password"
+      );
+      assert_ne!(
+        cfg_resp["data"]["appConfigMetadata"]["redis"]["ioredis"]["source"], "environment",
+        "redis.ioredis must not be reported as environment"
+      );
+      assert_eq!(
+        cfg_resp["data"]["appConfigMetadata"]["indexer"]["enabled"]["settable"],
+        selfhosted
+      );
+      assert!(
+        cfg_resp["data"]["appConfigMetadata"]["mailer"]["SMTP"]["password"]["configured"].is_boolean(),
+        "secret metadata must expose configured boolean"
+      );
+      assert!(
+        !cfg_resp.to_string().contains("super-secret-pass"),
+        "secret value must never appear in responses"
+      );
+
+      db.pool().close().await;
+    }
+    fixture_db.pool().close().await;
   });
 }
 

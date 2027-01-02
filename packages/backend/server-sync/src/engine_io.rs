@@ -370,7 +370,16 @@ impl EngineIoState {
   /// - Loopback origins (`localhost` / `127.0.0.1` / `[::1]`) allowed only
   ///   when `allow_dev_loopback` is true or `allowed_origins` is empty.
   /// - Never reflects arbitrary external `Origin` headers or trusts `Host`.
-  pub(crate) fn check_origin(&self, headers: &HeaderMap) -> Result<Option<String>, ()> {
+  pub(crate) async fn check_origin(&self, headers: &HeaderMap) -> Result<Option<String>, ()> {
+    if headers.contains_key(axum::http::header::ORIGIN)
+      && let Some(origins) = self.authenticator.allowed_origins().await
+    {
+      let normalized: Vec<_> = origins
+        .iter()
+        .filter_map(|o| normalize_origin_for_comparison(o))
+        .collect();
+      return check_origin_with_policy(headers, &normalized, self.allow_dev_loopback);
+    }
     check_origin_with_policy(headers, &self.allowed_origins, self.allow_dev_loopback)
   }
 }
@@ -820,7 +829,7 @@ fn attach_cors_headers(mut resp: Response, origin: Option<&str>) -> Response {
 }
 
 async fn handle_options(State(state): State<Arc<EngineIoState>>, headers: HeaderMap) -> Response {
-  let Ok(origin) = state.check_origin(&headers) else {
+  let Ok(origin) = state.check_origin(&headers).await else {
     return StatusCode::FORBIDDEN.into_response();
   };
   let mut resp = StatusCode::NO_CONTENT.into_response();
@@ -844,7 +853,7 @@ async fn handle_get(
   headers: HeaderMap,
   ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
-  let Ok(origin) = state.check_origin(&headers) else {
+  let Ok(origin) = state.check_origin(&headers).await else {
     return StatusCode::FORBIDDEN.into_response();
   };
   let transport = query.transport.as_deref().unwrap_or("polling");
@@ -960,7 +969,7 @@ async fn handle_post(
   headers: HeaderMap,
   body: Bytes,
 ) -> Response {
-  let Ok(origin) = state.check_origin(&headers) else {
+  let Ok(origin) = state.check_origin(&headers).await else {
     return StatusCode::FORBIDDEN.into_response();
   };
   let Some(sid) = query.sid else {

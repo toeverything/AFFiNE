@@ -1022,7 +1022,7 @@ fn blob_contract_authz_app_config_rollback_smtp_isolation_and_magic_link_e2e() {
 
 #[test]
 fn search_config_defaults_and_split_role_validation() {
-  assert!(!ServerCli::default().search_enabled);
+  assert_eq!(ServerCli::default().search_enabled, None);
 
   let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
   let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
@@ -1051,8 +1051,8 @@ fn search_config_defaults_and_split_role_validation() {
         database_url: db_url.clone(),
         redis_url: Some(redis_url.clone()),
         skip_schema_check: true,
-        search_enabled: true,
-        search_provider: "embedded".to_owned(),
+        search_enabled: Some(true),
+        search_provider: Some("embedded".to_owned()),
         ..ServerCli::default()
       };
       let err = serve_with_extension(cli, Arc::new(CommunityExtension::new()), CancellationToken::new())
@@ -1158,9 +1158,9 @@ fn search_config_defaults_and_split_role_validation() {
       database_url: db_url.clone(),
       redis_url: Some(redis_url.clone()),
       skip_schema_check: true,
-      search_enabled: true,
-      search_provider: "elasticsearch".to_owned(),
-      search_endpoint: format!("http://{mock_addr}"),
+      search_enabled: Some(true),
+      search_provider: Some("elasticsearch".to_owned()),
+      search_endpoint: Some(format!("http://{mock_addr}")),
       ..ServerCli::default()
     };
 
@@ -1171,9 +1171,9 @@ fn search_config_defaults_and_split_role_validation() {
       database_url: db_url.clone(),
       redis_url: Some(redis_url.clone()),
       skip_schema_check: true,
-      search_enabled: true,
-      search_provider: "elasticsearch".to_owned(),
-      search_endpoint: format!("http://{mock_addr}"),
+      search_enabled: Some(true),
+      search_provider: Some("elasticsearch".to_owned()),
+      search_endpoint: Some(format!("http://{mock_addr}")),
       ..ServerCli::default()
     };
 

@@ -12,6 +12,7 @@ use std::time::Duration;
 use axum::Router;
 use clap::{Parser, ValueEnum};
 use rand::RngCore as _;
+use serde_json::Value;
 use server_blob::{BlobService, LocalFsBlobStorage};
 use server_db::phase_a_compat::sessions::PhaseASessionRepository;
 use server_db::{DbConfig, DbError, ServerDb};
@@ -42,6 +43,8 @@ use server_worker::{
 };
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+
+mod legacy_indexer_config;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum RoleArg {
@@ -200,28 +203,27 @@ pub struct ServerCli {
   #[arg(
     long,
     env = "AFFINE_INDEXER_ENABLED",
-    default_value_t = false,
     num_args = 0..=1,
     default_missing_value = "true",
     require_equals = true,
     action = clap::ArgAction::Set
   )]
-  pub search_enabled: bool,
+  pub search_enabled: Option<bool>,
 
-  #[arg(long, env = "AFFINE_INDEXER_PROVIDER", default_value = "embedded")]
-  pub search_provider: String,
+  #[arg(long, env = "AFFINE_INDEXER_PROVIDER")]
+  pub search_provider: Option<String>,
 
-  #[arg(long, env = "AFFINE_INDEXER_ENDPOINT", default_value = "")]
-  pub search_endpoint: String,
+  #[arg(long, env = "AFFINE_INDEXER_ENDPOINT")]
+  pub search_endpoint: Option<String>,
 
-  #[arg(long, env = "AFFINE_INDEXER_API_KEY", default_value = "", hide_env_values = true)]
-  pub search_api_key: String,
+  #[arg(long, env = "AFFINE_INDEXER_API_KEY", hide_env_values = true)]
+  pub search_api_key: Option<String>,
 
-  #[arg(long, env = "AFFINE_INDEXER_USERNAME", default_value = "")]
-  pub search_username: String,
+  #[arg(long, env = "AFFINE_INDEXER_USERNAME")]
+  pub search_username: Option<String>,
 
-  #[arg(long, env = "AFFINE_INDEXER_PASSWORD", default_value = "", hide_env_values = true)]
-  pub search_password: String,
+  #[arg(long, env = "AFFINE_INDEXER_PASSWORD", hide_env_values = true)]
+  pub search_password: Option<String>,
   #[arg(long, global = true, env = "AFFINE_CONFIG_PATH")]
   pub config_path: Option<PathBuf>,
 
@@ -259,18 +261,18 @@ impl Default for ServerCli {
       mailer_ignore_tls: false,
       deployment_mode: DeploymentModeArg::Selfhosted,
       channel: None,
-      server_version: "0.27.5".to_owned(),
+      server_version: DEFAULT_SERVER_VERSION.to_owned(),
       db_max_connections: 20,
       db_statement_timeout_ms: 5_000,
       graphql_playground: false,
       redis_key_prefix: String::new(),
       skip_schema_check: false,
-      search_enabled: false,
-      search_provider: "embedded".to_owned(),
-      search_endpoint: String::new(),
-      search_api_key: String::new(),
-      search_username: String::new(),
-      search_password: String::new(),
+      search_enabled: None,
+      search_provider: None,
+      search_endpoint: None,
+      search_api_key: None,
+      search_username: None,
+      search_password: None,
       config_path: None,
       static_dir: None,
       metrics_port: None,
@@ -332,7 +334,7 @@ impl std::fmt::Debug for ServerCli {
       .field("search_endpoint", &self.search_endpoint)
       .field(
         "search_api_key",
-        &if self.search_api_key.is_empty() {
+        &if self.search_api_key.as_deref().is_none_or(str::is_empty) {
           ""
         } else {
           "[REDACTED]"
@@ -341,7 +343,7 @@ impl std::fmt::Debug for ServerCli {
       .field("search_username", &self.search_username)
       .field(
         "search_password",
-        &if self.search_password.is_empty() {
+        &if self.search_password.as_deref().is_none_or(str::is_empty) {
           ""
         } else {
           "[REDACTED]"
@@ -534,6 +536,124 @@ fn load_home_private_key_file(override_config_path: Option<&std::path::Path>) ->
   }
 }
 
+fn nonblank_config_str(value: &Value) -> Option<&str> {
+  value.as_str().filter(|s| !s.trim().is_empty())
+}
+
+async fn load_server_config(pool: &sqlx::PgPool) -> Result<Value, ServerError> {
+  let rows: Vec<(String, Value)> = sqlx::query_as(
+    "SELECT id, value FROM public.app_configs WHERE id = 'server' OR id LIKE 'server.%' ORDER BY id ASC",
+  )
+  .fetch_all(pool)
+  .await
+  .map_err(|e| ServerError::InvalidConfig(format!("load server app config: {e}")))?;
+  let mut config = serde_json::Map::new();
+  for (id, value) in rows {
+    insert_dotted_path(&mut config, &id, value);
+  }
+  Ok(config.remove("server").unwrap_or(Value::Null))
+}
+
+async fn app_configs_exists(pool: &sqlx::PgPool) -> Result<bool, ServerError> {
+  sqlx::query_scalar("SELECT to_regclass('public.app_configs') IS NOT NULL")
+    .fetch_one(pool)
+    .await
+    .map_err(|e| ServerError::InvalidConfig(format!("check app_configs existence: {e}")))
+}
+
+/// Resolve the server key from startup sources. Self-hosted servers reuse or
+/// initialize the database key. Cloud servers use only the two explicit inputs.
+pub async fn resolve_startup_private_key(
+  deployment_mode: DeploymentMode,
+  pool: &sqlx::PgPool,
+  file_private_key: Option<&str>,
+  env_private_key: Option<&str>,
+  config_path: Option<&std::path::Path>,
+) -> Result<String, ServerError> {
+  let selfhosted = deployment_mode == DeploymentMode::Selfhosted;
+  let app_configs_exists = selfhosted && app_configs_exists(pool).await?;
+  const SELECT_KEY: &str = "SELECT value FROM public.app_configs WHERE id = 'crypto.privateKey'";
+  let read_key = || async {
+    sqlx::query_scalar::<_, Value>(SELECT_KEY)
+      .fetch_optional(pool)
+      .await
+      .map_err(|e| ServerError::InvalidConfig(format!("load crypto.privateKey: {e}")))
+  };
+  let db_value = if app_configs_exists { read_key().await? } else { None };
+  if let Some(raw) = db_value
+    .as_ref()
+    .and_then(nonblank_config_str)
+    .or(file_private_key.filter(|s| !s.trim().is_empty()))
+    .or(env_private_key.filter(|s| !s.trim().is_empty()))
+  {
+    return Ok(raw.to_owned());
+  }
+  if selfhosted && let Some(key) = load_home_private_key_file(config_path)? {
+    return Ok(key);
+  }
+  let generated = generate_ephemeral_private_key();
+  if !app_configs_exists {
+    return Ok(generated);
+  }
+  sqlx::query(
+    "INSERT INTO public.app_configs (id, value, created_at, updated_at)
+     VALUES ('crypto.privateKey', to_jsonb($1::text), now(), now())
+     ON CONFLICT (id) DO NOTHING",
+  )
+  .bind(&generated)
+  .execute(pool)
+  .await
+  .map_err(|e| ServerError::InvalidConfig(format!("store crypto.privateKey: {e}")))?;
+  if let Some(invalid) = db_value {
+    // Replace only the unusable value observed before the insert.
+    sqlx::query(
+      "UPDATE public.app_configs SET value = to_jsonb($1::text), updated_at = now()
+       WHERE id = 'crypto.privateKey' AND value = $2",
+    )
+    .bind(&generated)
+    .bind(invalid)
+    .execute(pool)
+    .await
+    .map_err(|e| ServerError::InvalidConfig(format!("replace empty crypto.privateKey: {e}")))?;
+  }
+  read_key()
+    .await?
+    .as_ref()
+    .and_then(nonblank_config_str)
+    .map(str::to_owned)
+    .ok_or_else(|| ServerError::InvalidConfig("no usable crypto.privateKey after database insert".into()))
+}
+
+fn server_origins(parsed: &url::Url, server_hosts: &[String]) -> Vec<String> {
+  let https = parsed.scheme() == "https";
+  let mut origins = vec![parsed.origin().ascii_serialization()];
+  let scheme = if https { "https" } else { "http" };
+  let default_port = parsed.port();
+  for host in server_hosts {
+    let host = host.trim().trim_end_matches('/');
+    if host.is_empty() {
+      continue;
+    }
+    if host.starts_with("http://") || host.starts_with("https://") {
+      origins.push(host.to_owned());
+    } else {
+      let formatted = if host.matches(':').count() > 1 && !host.starts_with('[') {
+        format!("[{host}]")
+      } else {
+        host.to_owned()
+      };
+      let has_explicit_port = formatted.rsplit_once(':').is_some_and(|(base, port)| {
+        !base.ends_with(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+      });
+      origins.push(format!("{scheme}://{formatted}"));
+      if !has_explicit_port && let Some(port) = default_port {
+        origins.push(format!("{scheme}://{formatted}:{port}"));
+      }
+    }
+  }
+  origins
+}
+
 /// Synthesizes the external server URL matching Node `v0.27.5`
 /// `packages/backend/server/src/base/helpers/url.ts:convertHostToOrigin`:
 /// only `localhost` and literal IP addresses include `:{port}`; FQDNs never
@@ -636,7 +756,7 @@ impl RedisRuntimeConfigFile {
   }
 }
 
-pub const DEFAULT_SERVER_VERSION: &str = "0.27.5";
+pub const DEFAULT_SERVER_VERSION: &str = "0.27.6";
 
 fn non_empty_str(s: &str) -> Option<&str> {
   if s.trim().is_empty() { None } else { Some(s) }
@@ -845,11 +965,17 @@ impl ServerCli {
 struct AuthServiceSyncAuthenticator {
   auth: AuthService,
   app_config: AppConfigService,
+  origin_url: Option<url::Url>,
   channel: String,
 }
 
 #[async_trait::async_trait]
 impl SyncSessionAuthenticator for AuthServiceSyncAuthenticator {
+  async fn allowed_origins(&self) -> Option<Vec<String>> {
+    let url = self.origin_url.as_ref()?;
+    Some(server_origins(url, &self.app_config.effective_server_hosts().await))
+  }
+
   async fn authenticate(&self, headers: &http::HeaderMap) -> Result<SyncUser, server_sync::error::SyncError> {
     let allow_canary = self.channel == "canary";
     let (vc_enabled, vc_required) = self.app_config.get_client_version_control().await.map_err(|e| {
@@ -1195,8 +1321,8 @@ pub struct RunningServer {
 }
 
 /// Builds the lazy `ServerDb` pool, Redis clients, `Arc<AppState>`, `axum::Router`,
-/// optional `SyncServer` (`/socket.io/`), and `WorkerSupervisor` without opening
-/// eager DB connections (`min_connections = 0`).
+/// optional `SyncServer` (`/socket.io/`), and `WorkerSupervisor`. Reads startup
+/// configuration from PostgreSQL in self-hosted mode.
 pub async fn build_server(
   cli: &ServerCli,
   ext: Arc<dyn ServerExtension>,
@@ -1220,39 +1346,73 @@ async fn build_server_with_bound_port(
   let listen_addr = cli.effective_listen_addr(&file_json)?;
   let bind_host = listen_addr.ip();
   let effective_port = bound_port.unwrap_or(listen_addr.port());
-  // Fail-fast on explicitly blank AFFINE_PRIVATE_KEY for HTTP-serving roles;
-  // defer disk private.key lookup until after deployment_mode and DB check so
-  // Cloud never reads host self-hosted files and SelfHosted DB keys take precedence.
-  let env_private_key = match cli.private_key.as_deref() {
-    Some(raw) if raw.trim().is_empty() => {
-      if matches!(role, ServerRole::Allinone | ServerRole::Front | ServerRole::Graphql) {
-        return Err(ServerError::InvalidConfig(
-          "AFFINE_PRIVATE_KEY must not be empty or whitespace".into(),
-        ));
-      }
-      Some(String::new())
-    }
-    Some(raw) => Some(raw.to_owned()),
-    None => None,
+  let private_key = cli.private_key.as_deref();
+  let cloud_blank_key = deployment_mode == DeploymentMode::Cloud && private_key.is_some_and(|s| s.trim().is_empty());
+  if cloud_blank_key && matches!(role, ServerRole::Allinone | ServerRole::Front | ServerRole::Graphql) {
+    return Err(ServerError::InvalidConfig(
+      "AFFINE_PRIVATE_KEY must not be empty or whitespace".into(),
+    ));
+  }
+
+  let db = ServerDb::connect(DbConfig {
+    database_url: cli.database_url.clone(),
+    channel: channel.clone(),
+    role,
+    selfhosted: matches!(deployment_mode, DeploymentMode::Selfhosted),
+    max_connections: cli.db_max_connections,
+    statement_timeout_ms: cli.db_statement_timeout_ms,
+    tier_permits: [16, 8, 4, 2],
+  })
+  .await?;
+  if deployment_mode == DeploymentMode::Selfhosted && !ext.is_selfhosted_pro() {
+    check_oss_commercial_license_downgrade_guard(&db).await?;
+  }
+  if !cli.skip_schema_check {
+    db.ensure_schema_ready().await?;
+  }
+
+  let app_configs_exists = db.selfhosted() && app_configs_exists(db.pool()).await?;
+  let db_server = if app_configs_exists {
+    load_server_config(db.pool()).await?
+  } else {
+    Value::Null
   };
-  let file_private_key = file_json
-    .pointer("/crypto/privateKey")
-    .and_then(|v| v.as_str())
-    .filter(|s| !s.trim().is_empty())
-    .map(str::to_owned);
+  let db_server_str = |key: &str| db_server.get(key).and_then(nonblank_config_str);
   let server_name = file_cfg
     .server
     .as_ref()
-    .and_then(|s| s.name.clone())
+    .and_then(|s| s.name.as_deref())
     .filter(|s| !s.trim().is_empty())
-    .unwrap_or_else(|| "AFFiNE".to_owned());
-  let server_hosts = file_cfg
-    .server
-    .as_ref()
-    .and_then(|s| s.hosts.clone())
+    .or_else(|| db_server_str("name"))
+    .unwrap_or("AFFiNE")
+    .to_owned();
+  let file_server_hosts = file_cfg.server.as_ref().and_then(|s| s.hosts.clone());
+  let server_hosts = file_server_hosts
+    .clone()
+    .or_else(|| {
+      db_server
+        .get("hosts")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    })
     .unwrap_or_default();
 
-  let effective_server_host = cli
+  let env_sub_path = std::env::var("AFFINE_SERVER_SUB_PATH").ok();
+  let mut env_keys = std::collections::BTreeSet::new();
+  for (key, set) in [
+    (
+      "server.externalUrl",
+      cli.external_url.as_deref().is_some_and(|s| !s.trim().is_empty()),
+    ),
+    ("server.host", cli.host.as_deref().is_some_and(|s| !s.trim().is_empty())),
+    ("server.https", cli.https.is_some()),
+    ("server.path", env_sub_path.is_some()),
+  ] {
+    if set {
+      env_keys.insert(key.to_owned());
+    }
+  }
+
+  let mut effective_server_host = cli
     .host
     .as_deref()
     .map(str::trim)
@@ -1282,16 +1442,14 @@ async fn build_server_with_bound_port(
       Some(format!("/{trimmed}"))
     }
   };
-  let env_sub_path = std::env::var("AFFINE_SERVER_SUB_PATH")
-    .ok()
-    .and_then(|s| normalize_sub_path(&s));
-  let file_sub_path = file_json
+  let mut external_path = file_json
     .pointer("/server/path")
-    .and_then(serde_json::Value::as_str)
-    .and_then(normalize_sub_path);
-  let external_path = resolve_server_sub_path(file_sub_path, env_sub_path);
+    .and_then(Value::as_str)
+    .or(env_sub_path.as_deref())
+    .and_then(normalize_sub_path)
+    .unwrap_or_default();
 
-  let external_url = cli
+  let explicit_external_url = cli
     .external_url
     .as_deref()
     .map(str::trim)
@@ -1302,45 +1460,26 @@ async fn build_server_with_bound_port(
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    })
+    });
+  let db_external_url = (!RuntimeAppConfigBaseline::has_explicit_server_address(&file_json, &env_keys))
+    .then(|| db_server_str("externalUrl").map(str::trim))
+    .flatten();
+  let external_url = explicit_external_url
+    .or(db_external_url)
     .map(|s| s.trim_end_matches('/').to_owned())
     .unwrap_or_else(|| {
       synthesize_external_url(configured_https, &effective_server_host, effective_port, &external_path)
     });
 
-  let (https, _parsed_path, allowed_origins) = match url::Url::parse(&external_url) {
+  let (https, allowed_origins) = match url::Url::parse(&external_url) {
     Ok(parsed) => {
       let https = parsed.scheme().eq_ignore_ascii_case("https");
-      let path = match parsed.path() {
-        "/" | "" => String::new(),
-        other => other.trim_end_matches('/').to_owned(),
-      };
-      let mut origins = vec![parsed.origin().ascii_serialization()];
-      let scheme = if https { "https" } else { "http" };
-      let default_port = parsed.port();
-      for host in &server_hosts {
-        let host = host.trim().trim_end_matches('/');
-        if host.is_empty() {
-          continue;
-        }
-        if host.starts_with("http://") || host.starts_with("https://") {
-          origins.push(host.to_owned());
-        } else {
-          let formatted = if host.matches(':').count() > 1 && !host.starts_with('[') {
-            format!("[{host}]")
-          } else {
-            host.to_owned()
-          };
-          let has_explicit_port = formatted.rsplit_once(':').is_some_and(|(base, port)| {
-            !base.ends_with(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
-          });
-          origins.push(format!("{scheme}://{formatted}"));
-          if !has_explicit_port && let Some(port) = default_port {
-            origins.push(format!("{scheme}://{formatted}:{port}"));
-          }
-        }
+      if explicit_external_url.is_none() && db_external_url.is_some() {
+        effective_server_host = parsed.host_str().unwrap_or(&effective_server_host).to_owned();
+        external_path = normalize_sub_path(parsed.path()).unwrap_or_default();
       }
-      (https, path, origins)
+      let origins = server_origins(&parsed, &server_hosts);
+      (https, origins)
     }
     Err(err) => {
       return Err(ServerError::InvalidConfig(format!(
@@ -1348,65 +1487,21 @@ async fn build_server_with_bound_port(
       )));
     }
   };
-  let mut file_json = file_json;
-  if !external_path.is_empty() {
-    if !file_json.is_object() {
-      file_json = serde_json::json!({});
-    }
-    if let Some(root) = file_json.as_object_mut() {
-      let server_obj = root.entry("server".to_owned()).or_insert_with(|| serde_json::json!({}));
-      if let Some(s) = server_obj.as_object_mut() {
-        s.insert("path".to_owned(), serde_json::Value::String(external_path.clone()));
-      }
-    }
-  }
-
-  let db = ServerDb::connect(DbConfig {
-    database_url: cli.database_url.clone(),
-    channel: channel.clone(),
-    role,
-    selfhosted: matches!(deployment_mode, DeploymentMode::Selfhosted),
-    max_connections: cli.db_max_connections,
-    statement_timeout_ms: cli.db_statement_timeout_ms,
-    tier_permits: [16, 8, 4, 2],
-  })
-  .await?;
-  if deployment_mode == DeploymentMode::Selfhosted && !ext.is_selfhosted_pro() {
-    check_oss_commercial_license_downgrade_guard(&db).await?;
-  }
-  if !cli.skip_schema_check {
-    db.ensure_schema_ready().await?;
-  }
-
-  // Resolve private key after deployment_mode and DB readiness:
-  // - Cloud: file /crypto/privateKey > AFFINE_PRIVATE_KEY > ephemeral (never touches DB or host private.key).
-  // - SelfHosted: DB crypto.privateKey > file /crypto/privateKey > AFFINE_PRIVATE_KEY > disk private.key > ephemeral.
-  let private_key_from_sources = if deployment_mode == DeploymentMode::Selfhosted {
-    let db_private_key = if file_private_key.is_none() && env_private_key.is_none() {
-      let app_configs_exists: bool = sqlx::query_scalar("SELECT to_regclass('public.app_configs') IS NOT NULL")
-        .fetch_one(db.pool())
-        .await
-        .map_err(|e| ServerError::InvalidConfig(format!("check app_configs existence: {e}")))?;
-      if app_configs_exists {
-        sqlx::query_scalar::<_, serde_json::Value>("SELECT value FROM app_configs WHERE id = 'crypto.privateKey'")
-          .fetch_optional(db.pool())
-          .await
-          .map_err(|e| ServerError::InvalidConfig(format!("load db crypto.privateKey: {e}")))?
-          .and_then(|v| v.as_str().map(str::to_owned))
-          .filter(|s| !s.trim().is_empty())
-      } else {
-        None
-      }
-    } else {
-      None
-    };
-    if let Some(key) = db_private_key.or(file_private_key).or(env_private_key) {
-      Some(key)
-    } else {
-      load_home_private_key_file(cli.config_path.as_deref())?
-    }
+  let fallback_private_key = if cloud_blank_key {
+    file_json
+      .pointer("/crypto/privateKey")
+      .and_then(nonblank_config_str)
+      .unwrap_or_default()
+      .to_owned()
   } else {
-    file_private_key.or(env_private_key)
+    resolve_startup_private_key(
+      deployment_mode,
+      db.pool(),
+      file_json.pointer("/crypto/privateKey").and_then(Value::as_str),
+      private_key,
+      cli.config_path.as_deref(),
+    )
+    .await?
   };
 
   let effective_redis_url = cli.effective_redis_url_with_file(&file_json)?;
@@ -1446,7 +1541,6 @@ async fn build_server_with_bound_port(
     ignore_tls: cli.mailer_ignore_tls,
   };
 
-  let mut env_keys = std::collections::BTreeSet::new();
   let env_redis_url_raw = cli
     .redis_url
     .as_deref()
@@ -1496,17 +1590,6 @@ async fn build_server_with_bound_port(
       env_keys.insert("redis.password".to_owned());
     }
   }
-  if cli.external_url.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-    env_keys.insert("server.externalUrl".to_owned());
-  }
-  if cli.host.as_deref().is_some_and(|s| !s.trim().is_empty())
-    || std::env::var("AFFINE_SERVER_HOST").is_ok_and(|v| !v.trim().is_empty())
-  {
-    env_keys.insert("server.host".to_owned());
-  }
-  if cli.https.is_some() {
-    env_keys.insert("server.https".to_owned());
-  }
   if cli.listen_addr.as_deref().is_some_and(|s| !s.trim().is_empty()) {
     env_keys.insert("server.listenAddr".to_owned());
   }
@@ -1545,6 +1628,7 @@ async fn build_server_with_bound_port(
     file_json,
     file_copilot_storage,
     env_keys,
+    indexer_startup: legacy_indexer_config::startup_overrides(cli),
     redis_configured: effective_redis_url.is_some(),
     redis_url_env_set: env_redis_url_raw.is_some(),
     redis_url_has_password,
@@ -1602,7 +1686,6 @@ async fn build_server_with_bound_port(
     }
   };
 
-  let fallback_private_key = private_key_from_sources.unwrap_or_else(generate_ephemeral_private_key);
   config.calendar_fallback_private_key = Some(fallback_private_key.clone());
 
   let mut auth_cfg = AuthConfig {
@@ -1760,26 +1843,41 @@ async fn build_server_with_bound_port(
           .map_err(|e| ServerError::InvalidConfig(format!("invalid copilot storage config: {e}")))?,
       )
     };
-  let file_indexer = app_config_baseline.file_json.get("indexer").cloned();
+  let search_cfg = legacy_indexer_config::resolve(cli, &app_config_baseline, &db, app_configs_exists).await?;
+  let app_config_file_keyring = app_config_baseline
+    .file_json
+    .pointer("/copilot/byok/keyring")
+    .and_then(nonblank_config_str)
+    .map(str::to_owned);
+  let mut app_config_baseline = app_config_baseline;
+  app_config_baseline.server.hosts = file_server_hosts.unwrap_or_default();
   let app_config = AppConfigService::new(db.clone(), app_config_baseline, Arc::clone(&event_bus));
   let blobs = BlobService::new(db.clone(), storage, ext.quota_gate()).with_invalidation(Arc::clone(&invalidation));
-  let env_enabled_set =
-    std::env::var("AFFINE_INDEXER_ENABLED").is_ok() || std::env::var("AFFINE_SEARCH_ENABLED").is_ok();
-  let env_provider_set =
-    std::env::var("AFFINE_INDEXER_PROVIDER").is_ok() || std::env::var("AFFINE_SEARCH_PROVIDER").is_ok();
-  let search_cfg =
-    resolve_search_config_from_cli_and_file(cli, file_indexer.as_ref(), env_enabled_set, env_provider_set);
   if search_cfg.enabled && search_cfg.provider == "embedded" && role != ServerRole::Allinone {
     return Err(ServerError::InvalidConfig(
       "embedded search provider is in-process and only supported with --role allinone; use elasticsearch/manticoresearch or --search-enabled=false for split roles".to_owned(),
     ));
   }
+  let search_cfg = if search_cfg.enabled {
+    search_cfg
+  } else {
+    SearchConfig::default()
+  };
   let search = Arc::new(SearchRuntime::new(db.pool().clone(), ext.quota_gate(), search_cfg)?);
 
   let community_copilot = if ext.uses_community_copilot() {
-    let keyring = std::env::var("AFFINE_COPILOT_BYOK_KEYRING")
+    let mut keyring = std::env::var("AFFINE_COPILOT_BYOK_KEYRING")
       .ok()
       .filter(|value| !value.trim().is_empty());
+    keyring = keyring.or(app_config_file_keyring);
+    if keyring.is_none() && app_configs_exists {
+      keyring = app_config
+        .get_raw_config_value("copilot.byok.keyring")
+        .await?
+        .as_ref()
+        .and_then(nonblank_config_str)
+        .map(str::to_owned);
+    }
     if let Some(keyring) = &keyring {
       server_copilot::CopilotRuntime::validate_byok_keyring(keyring)?;
     }
@@ -1862,6 +1960,9 @@ async fn build_server_with_bound_port(
     let authenticator = Arc::new(AuthServiceSyncAuthenticator {
       auth: state.auth.clone(),
       app_config: state.app_config.clone(),
+      origin_url: db
+        .selfhosted()
+        .then(|| url::Url::parse(&external_url).expect("external URL was parsed at startup")),
       channel: channel.clone(),
     });
     let server = SyncServer::start_with_dependencies(db, authenticator, ext.quota_gate(), sync_cfg).await;
@@ -2714,56 +2815,6 @@ async fn wait_for_shutdown_signal() {
   }
 }
 
-fn resolve_search_config_from_cli_and_file(
-  cli: &ServerCli,
-  file_indexer: Option<&serde_json::Value>,
-  env_enabled_set: bool,
-  env_provider_set: bool,
-) -> SearchConfig {
-  let search_enabled = if env_enabled_set || cli.search_enabled {
-    cli.search_enabled
-  } else {
-    file_indexer
-      .and_then(|v| v.get("enabled").and_then(serde_json::Value::as_bool))
-      .unwrap_or(cli.search_enabled)
-  };
-  let file_provider_obj = file_indexer
-    .and_then(|v| v.get("provider"))
-    .and_then(serde_json::Value::as_object);
-  let search_provider = if env_provider_set || cli.search_provider != "embedded" {
-    cli.search_provider.clone()
-  } else {
-    file_provider_obj
-      .and_then(|obj| obj.get("type").and_then(serde_json::Value::as_str))
-      .or_else(|| file_indexer.and_then(|v| v.get("provider").and_then(serde_json::Value::as_str)))
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .map(str::to_ascii_lowercase)
-      .unwrap_or_else(|| cli.search_provider.clone())
-  };
-  let pick_search_str = |cli_val: &str, json_key: &str| -> String {
-    if !cli_val.trim().is_empty() {
-      cli_val.to_owned()
-    } else {
-      file_provider_obj
-        .and_then(|obj| obj.get(json_key).and_then(serde_json::Value::as_str))
-        .or_else(|| file_indexer.and_then(|v| v.get(json_key).and_then(serde_json::Value::as_str)))
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned)
-        .unwrap_or_default()
-    }
-  };
-  SearchConfig {
-    enabled: search_enabled,
-    provider: search_provider,
-    endpoint: pick_search_str(&cli.search_endpoint, "endpoint"),
-    api_key: pick_search_str(&cli.search_api_key, "apiKey"),
-    username: pick_search_str(&cli.search_username, "username"),
-    password: pick_search_str(&cli.search_password, "password"),
-    ..SearchConfig::default()
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use std::net::Ipv4Addr;
@@ -2982,8 +3033,26 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn blank_private_key_fails_fast_on_http_roles() {
-    let mut cli = cli_with_role(Some(RoleArg::Allinone));
+  async fn startup_private_key_keeps_explicit_cloud_key_bytes() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+      .connect_lazy("postgres://localhost/unused")
+      .unwrap();
+    for (file, env, expected) in [
+      (Some(" key \n"), Some("environment"), " key \n"),
+      (Some(" \n"), Some("environment \n "), "environment \n "),
+      (None, Some("environment"), "environment"),
+    ] {
+      let resolved = resolve_startup_private_key(DeploymentMode::Cloud, &pool, file, env, None)
+        .await
+        .unwrap();
+      assert_eq!(resolved, expected);
+    }
+  }
+
+  #[tokio::test]
+  async fn blank_private_key_fails_fast_on_cloud_http_roles() {
+    let mut cli = cli_with_role(Some(RoleArg::Graphql));
+    cli.deployment_mode = DeploymentModeArg::Cloud;
     cli.private_key = Some("   ".into());
     let err = match build_server(
       &cli,
@@ -3053,32 +3122,6 @@ mod tests {
     let root_line = get_status("/socket.io/?EIO=4&transport=polling").await;
     assert!(root_line.contains(" 200 "), "got: {root_line}");
     server.abort();
-  }
-
-  #[test]
-  fn search_config_parses_v0275_nested_provider_object_and_respects_env_disable() {
-    let cli = ServerCli::default();
-    let v0275_indexer = serde_json::json!({
-      "enabled": true,
-      "provider": {
-        "type": "elasticsearch",
-        "endpoint": "http://es:9200",
-        "apiKey": "k",
-        "username": "u",
-        "password": "p"
-      }
-    });
-    let cfg = resolve_search_config_from_cli_and_file(&cli, Some(&v0275_indexer), false, false);
-    assert!(cfg.enabled);
-    assert_eq!(cfg.provider, "elasticsearch");
-    assert_eq!(cfg.endpoint, "http://es:9200");
-    assert_eq!(cfg.api_key, "k");
-    assert_eq!(cfg.username, "u");
-    assert_eq!(cfg.password, "p");
-
-    // Explicit AFFINE_INDEXER_ENABLED=false must not be overridden by file enabled=true.
-    let disabled_cfg = resolve_search_config_from_cli_and_file(&cli, Some(&v0275_indexer), true, false);
-    assert!(!disabled_cfg.enabled);
   }
 
   #[derive(Default)]

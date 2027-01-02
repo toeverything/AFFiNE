@@ -692,7 +692,7 @@ pub(crate) async fn mutate_upload_avatar(ctx: &Context<'_>, avatar: Upload) -> R
     .and_then(|v| v.to_str().ok());
   let req_origin = crate::rest::calendar_callback_origin(
     &cfg.external_url,
-    &cfg.app_config_baseline.server.hosts,
+    &crate::rest::effective_server_hosts(state).await,
     cfg.app_config_baseline.server.port,
     req_host,
   );

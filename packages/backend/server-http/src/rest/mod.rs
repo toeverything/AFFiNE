@@ -842,12 +842,7 @@ pub(crate) async fn resolve_auth_request_source_for_app(
 
 /// Returns effective `server.hosts` (DB override replacing baseline).
 pub async fn effective_server_hosts(app: &crate::AppState) -> Vec<String> {
-  if let Ok(eff) = app.app_config.get_effective_app_config_arc().await
-    && let Some(arr) = eff.pointer("/server/hosts").and_then(serde_json::Value::as_array)
-  {
-    return arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-  }
-  app.config.load().app_config_baseline.server.hosts.clone()
+  app.app_config.effective_server_hosts().await
 }
 
 /// Resolves client IP for Turnstile `remoteip`, falling back to `x-real-ip`,

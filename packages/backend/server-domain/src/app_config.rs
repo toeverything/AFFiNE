@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use server_db::{ServerDb, WorkloadTier};
-use server_types::DomainError;
+use server_types::{DomainError, ServerRole};
 use sqlx::Row;
 
 use crate::events::EventBusPublisher;
@@ -33,7 +33,10 @@ pub const SECRET_CONFIG_KEYS: &[&str] = &[
   "copilot.storage",
   "copilot.unsplash",
   "crypto.privateKey",
+  "copilot.byok.keyring",
   "db.datasourceUrl",
+  "indexer.apiKey",
+  "indexer.password",
   "indexer.provider.apiKey",
   "indexer.provider.password",
   "mailer.SMTP.password",
@@ -86,9 +89,7 @@ pub const BOOT_ONLY_CONFIG_KEYS: &[&str] = &[
   "db.datasourceUrl",
   "deployment.type",
   "metrics.port",
-  "server.externalUrl",
   "server.host",
-  "server.hosts",
   "server.https",
   "server.listenAddr",
   "server.path",
@@ -127,9 +128,12 @@ pub const SELFHOSTED_ONLY_DB_OVERRIDABLE_CONFIG_PREFIXES: &[&str] = &[
   "copilot.storage",
   "copilot.unsplash",
   "crypto.privateKey",
+  "indexer",
   "mailer",
   "oauth.providers",
   "payment",
+  "server.externalUrl",
+  "server.hosts",
   "storages",
   "telemetry.ga4",
   "worker",
@@ -147,6 +151,9 @@ pub fn is_db_overridable_config_key(key: &str, selfhosted: bool) -> bool {
     || is_env_only_config_key(key)
   {
     return false;
+  }
+  if matches_config_prefix(key, "copilot.byok.keyring") {
+    return selfhosted;
   }
   SHARED_DB_OVERRIDABLE_CONFIG_PREFIXES
     .iter()
@@ -331,6 +338,36 @@ impl Default for ServerRuntimeConfig {
   }
 }
 
+/// Explicit indexer settings from the command line or environment.
+#[derive(Clone, Default)]
+pub struct IndexerStartupOverrides {
+  pub enabled: Option<bool>,
+  pub provider: Option<String>,
+  pub endpoint: Option<String>,
+}
+
+impl IndexerStartupOverrides {
+  pub fn resolve<'a>(&'a self, config: &'a Value) -> (bool, String, &'a str) {
+    let enabled = self.enabled.or_else(|| config["enabled"].as_bool()).unwrap_or(false);
+    let provider = self
+      .provider
+      .as_deref()
+      .filter(|s| !s.trim().is_empty())
+      .or_else(|| config["provider"]["type"].as_str())
+      .unwrap_or("embedded")
+      .trim()
+      .to_ascii_lowercase();
+    let endpoint = self
+      .endpoint
+      .as_deref()
+      .filter(|s| !s.trim().is_empty())
+      .or_else(|| config["provider"]["endpoint"].as_str())
+      .unwrap_or_default()
+      .trim();
+    (enabled, provider, endpoint)
+  }
+}
+
 #[derive(Clone, Default)]
 pub struct RuntimeAppConfigBaseline {
   pub server: ServerRuntimeConfig,
@@ -341,6 +378,7 @@ pub struct RuntimeAppConfigBaseline {
   /// `copilot.storage` read from the nested `copilot.storage` path of the raw config file.
   pub file_copilot_storage: Option<Value>,
   pub env_keys: std::collections::BTreeSet<String>,
+  pub indexer_startup: IndexerStartupOverrides,
   pub redis_configured: bool,
   pub redis_url_env_set: bool,
   pub redis_url_has_password: bool,
@@ -365,6 +403,29 @@ impl RuntimeAppConfigBaseline {
       rest = tail;
     }
   }
+  /// An explicit URL or any explicit URL component takes precedence over the database URL.
+  pub fn has_explicit_server_address(file: &Value, env_keys: &std::collections::BTreeSet<String>) -> bool {
+    ["server.externalUrl", "server.host", "server.https", "server.path"]
+      .iter()
+      .any(|key| env_keys.contains(*key))
+      || ["/server/externalUrl", "/server/host"].iter().any(|path| {
+        file
+          .pointer(path)
+          .and_then(Value::as_str)
+          .is_some_and(|value| !value.trim().is_empty())
+      })
+      || file.pointer("/server/https").is_some_and(Value::is_boolean)
+      || file.pointer("/server/path").is_some_and(Value::is_string)
+  }
+
+  fn has_explicit_server_config(&self, key: &str) -> bool {
+    match key {
+      "server.externalUrl" => Self::has_explicit_server_address(&self.file_json, &self.env_keys),
+      "server.hosts" => self.lookup_file_config_value(key).is_some_and(Value::is_array),
+      _ => self.env_keys.contains(key),
+    }
+  }
+
   pub fn file_storage_config(&self, name: &str) -> Option<&Value> {
     let s = self.file_json.get("storages")?;
     s.get(format!("{name}.storage"))
@@ -409,7 +470,7 @@ pub struct AppConfigValidationItem {
 }
 
 pub fn is_env_only_config_key(key: &str) -> bool {
-  is_boot_only_config_key(key) || key == "indexer" || key.starts_with("indexer.")
+  is_boot_only_config_key(key)
 }
 
 const APP_CONFIG_CACHE_TTL: Duration = Duration::from_secs(2);
@@ -522,15 +583,42 @@ impl AppConfigService {
       .map_err(|e| DomainError::Internal(format!("load app_configs: {e}")))?;
 
     let selfhosted = self.db.selfhosted();
+    let mut indexer_rows = Vec::new();
     for row in rows {
       let key: String = row.get("id");
-      if !is_db_overridable_config_key(&key, selfhosted) || is_secret_config_key(&key) {
+      if matches_config_prefix(&key, "indexer") {
+        if selfhosted {
+          indexer_rows.push((key, row.get("value")));
+        }
+        continue;
+      }
+      if key == "server" && selfhosted {
+        let value: Value = row.get("value");
+        for field in ["hosts", "name", "externalUrl"] {
+          let key = format!("server.{field}");
+          if !self.baseline.has_explicit_server_config(&key)
+            && let Some(value) = value.get(field).filter(|v| !v.is_null())
+          {
+            set_nested_path(&mut config, &key, value.clone());
+          }
+        }
+        continue;
+      }
+      if !is_db_overridable_config_key(&key, selfhosted)
+        || is_secret_config_key(&key)
+        || (matches!(key.as_str(), "server.externalUrl" | "server.hosts")
+          && self.baseline.has_explicit_server_config(&key))
+      {
         continue;
       }
       let value: Value = row.get("value");
+      if matches!(key.as_str(), "server.externalUrl" | "server.hosts") && value.is_null() {
+        continue;
+      }
       set_nested_path(&mut config, &key, value);
     }
 
+    config["indexer"] = merge_indexer_config(self.baseline.file_json.get("indexer"), &indexer_rows);
     redact_secret_keys(&mut config);
     Ok(Arc::new(config))
   }
@@ -553,6 +641,16 @@ impl AppConfigService {
   /// without deep-cloning the JSON tree on read-only hot paths.
   pub async fn get_effective_app_config_arc(&self) -> Result<Arc<Value>, DomainError> {
     self.get_cached_effective_app_config().await
+  }
+
+  /// The current host list, with the startup configuration as a fallback.
+  pub async fn effective_server_hosts(&self) -> Vec<String> {
+    if let Ok(config) = self.get_effective_app_config_arc().await
+      && let Some(hosts) = config.pointer("/server/hosts").and_then(Value::as_array)
+    {
+      return hosts.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    }
+    self.baseline.server.hosts.clone()
   }
 
   /// Internal backend-only lookup for unredacted `crypto.privateKey`,
@@ -930,9 +1028,13 @@ impl AppConfigService {
       }
       validate_mutable_config_key(key)?;
       if update.value.is_some()
-        && existing_db_keys
-          .iter()
-          .any(|ex| ex != key && !clearing_keys.contains(ex.as_str()) && paths_overlap(ex, key))
+        && existing_db_keys.iter().any(|ex| {
+          ex != key
+            && !clearing_keys.contains(ex.as_str())
+            && paths_overlap(ex, key)
+            && !(ex == "server" && matches!(key, "server.externalUrl" | "server.hosts" | "server.name"))
+            && !(matches!(ex.as_str(), "indexer" | "indexer.provider") && matches_config_prefix(key, ex))
+        })
       {
         let _ = tx.rollback().await;
         return Err(DomainError::Validation(format!(
@@ -967,6 +1069,17 @@ impl AppConfigService {
             .await
             .map_err(|e| DomainError::Internal(format!("delete app_config {key}: {e}")))?;
         }
+      }
+    }
+
+    if keys.iter().any(|key| matches_config_prefix(key, "indexer")) {
+      let rows = load_indexer_config_rows(&mut **tx.tx_mut()).await?;
+      let config = merge_indexer_config(self.baseline.file_json.get("indexer"), &rows);
+      if let Err(error) = validate_indexer_config(&config, &self.baseline.indexer_startup, self.db.role()) {
+        tx.rollback()
+          .await
+          .map_err(|e| DomainError::Internal(format!("rollback indexer config: {e}")))?;
+        return Err(error);
       }
     }
 
@@ -1111,7 +1224,10 @@ impl AppConfigService {
       let is_other_env = self.baseline.env_keys.contains(&key)
         || (env_private_key && key == "crypto.privateKey")
         || (env_db && key == "db.datasourceUrl");
-      let in_db = db_overridable && db_map.contains_key(&key);
+      let in_db = db_overridable
+        && db_map.contains_key(&key)
+        && !(matches!(key.as_str(), "server.externalUrl" | "server.hosts")
+          && self.baseline.has_explicit_server_config(&key));
       let file_entry = self.baseline.lookup_file_config_value(&key);
       let file_val = file_entry.or_else(|| lookup_nested_path(&baseline_defaults, &key));
       let from_file = file_entry.is_some();
@@ -1160,9 +1276,35 @@ impl AppConfigService {
     Ok(metadata)
   }
   /// Dry-run validation for a batch of app config updates. Performs zero DB writes,
-  /// rejects environment-only (`indexer.*`, boot-only) keys, and redacts secret
+  /// rejects boot-only keys, and redacts secret
   /// values and secret error hints.
-  pub fn validate_app_config(&self, updates: &[(String, String, Option<Value>, bool)]) -> Vec<AppConfigValidationItem> {
+  pub async fn validate_app_config(
+    &self,
+    updates: &[(String, String, Option<Value>, bool)],
+  ) -> Result<Vec<AppConfigValidationItem>, DomainError> {
+    let indexer_error = if self.db.selfhosted() && updates.iter().any(|(module, _, _, _)| module.trim() == "indexer") {
+      let mut rows: std::collections::BTreeMap<_, _> =
+        load_indexer_config_rows(self.db.pool()).await?.into_iter().collect();
+      for (module, key, value, clear) in updates {
+        if module.trim() == "indexer" {
+          let full_key = format!("indexer.{}", key.trim());
+          if *clear {
+            rows.remove(&full_key);
+          } else if let Some(value) = value {
+            rows.insert(full_key, value.clone());
+          }
+        }
+      }
+      let rows: Vec<_> = rows.into_iter().collect();
+      validate_indexer_config(
+        &merge_indexer_config(self.baseline.file_json.get("indexer"), &rows),
+        &self.baseline.indexer_startup,
+        self.db.role(),
+      )
+      .err()
+    } else {
+      None
+    };
     let defaults = schema_default_app_config_json(&self.baseline);
     let mut known_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     collect_leaf_paths(&defaults, "", &mut known_keys);
@@ -1172,46 +1314,66 @@ impl AppConfigService {
     for &k in NATIVE_MANAGED_CONFIG_KEYS {
       known_keys.insert(k.to_owned());
     }
-    updates
-      .iter()
-      .map(|(module, key, value, clear)| {
-        let m = module.trim();
-        let k = key.trim();
-        let full_key = format!("{m}.{k}");
-        let is_secret = is_secret_config_key(&full_key);
-        let returned_value = if is_secret { None } else { value.clone() };
-        let is_known = known_keys.contains(&full_key)
-          || lookup_nested_path(&defaults, &full_key).is_some()
-          || is_secret
-          || NATIVE_MANAGED_CONFIG_KEYS.contains(&full_key.as_str());
-        let validation_err = if !is_known {
-          Some(format!("Unknown config [{full_key}]"))
-        } else if is_env_only_config_key(&full_key) || !is_db_overridable_config_key(&full_key, self.db.selfhosted()) {
-          Some("This setting is read at startup and cannot be saved as a database override".to_owned())
-        } else if !clear && value.is_none() {
-          Some("A value is required when setting config".to_owned())
-        } else if let Err(err) = validate_mutable_config_key(&full_key) {
-          Some(err.to_string())
-        } else if !clear {
-          match value {
-            Some(v) => validate_config_value(&full_key, v, &defaults)
-              .err()
-              .map(|e| e.to_string()),
-            None => Some("A value is required when setting config".to_owned()),
+    Ok(
+      updates
+        .iter()
+        .map(|(module, key, value, clear)| {
+          let m = module.trim();
+          let k = key.trim();
+          let full_key = format!("{m}.{k}");
+          let is_secret = is_secret_config_key(&full_key);
+          let returned_value = if is_secret {
+            None
+          } else if matches!(full_key.as_str(), "indexer" | "indexer.provider") {
+            value.clone().map(|v| {
+              let mut root = Value::Null;
+              set_nested_path(&mut root, &full_key, v);
+              redact_secret_keys(&mut root);
+              lookup_nested_path(&root, &full_key).cloned().unwrap_or_default()
+            })
+          } else {
+            value.clone()
+          };
+          let is_known = known_keys.contains(&full_key)
+            || lookup_nested_path(&defaults, &full_key).is_some()
+            || is_secret
+            || NATIVE_MANAGED_CONFIG_KEYS.contains(&full_key.as_str());
+          let validation_err = if !is_known {
+            Some(format!("Unknown config [{full_key}]"))
+          } else if is_env_only_config_key(&full_key) || !is_db_overridable_config_key(&full_key, self.db.selfhosted())
+          {
+            Some("This setting is read at startup and cannot be saved as a database override".to_owned())
+          } else if !clear && value.is_none() {
+            Some("A value is required when setting config".to_owned())
+          } else if let Err(err) = validate_mutable_config_key(&full_key) {
+            Some(err.to_string())
+          } else if !clear {
+            match value {
+              Some(v) => validate_config_value(&full_key, v, &defaults)
+                .err()
+                .map(|e| e.to_string()),
+              None => Some("A value is required when setting config".to_owned()),
+            }
+          } else {
+            None
+          };
+          let error = validation_err
+            .or_else(|| {
+              (m == "indexer")
+                .then(|| indexer_error.as_ref().map(ToString::to_string))
+                .flatten()
+            })
+            .map(|msg| if is_secret { "Invalid value".to_owned() } else { msg });
+          AppConfigValidationItem {
+            module: module.clone(),
+            key: key.clone(),
+            value: returned_value,
+            valid: error.is_none(),
+            error,
           }
-        } else {
-          None
-        };
-        let error = validation_err.map(|msg| if is_secret { "Invalid value".to_owned() } else { msg });
-        AppConfigValidationItem {
-          module: module.clone(),
-          key: key.clone(),
-          value: returned_value,
-          valid: error.is_none(),
-          error,
-        }
-      })
-      .collect()
+        })
+        .collect(),
+    )
   }
   /// Reads raw OAuth provider and Turnstile captcha flags from `app_configs`
   /// (falling back to `RuntimeAppConfigBaseline` defaults) without exposing secrets.
@@ -1545,6 +1707,17 @@ pub fn validate_storage_object_config(key: &str, value: &Value) -> Result<(), Do
 /// Validates a configuration value's JSON type and structural constraints
 /// against the default configuration tree and known native-managed schemas.
 pub fn validate_config_value(key: &str, value: &Value, defaults: &Value) -> Result<(), DomainError> {
+  if key == "indexer.provider.type" || (key == "indexer.provider" && value.is_string()) {
+    return validate_indexer_provider(value.as_str().unwrap_or_default());
+  }
+  if matches!(key, "indexer" | "indexer.provider")
+    && let Some(fields) = value.as_object()
+  {
+    for (field, value) in fields {
+      validate_config_value(&format!("{key}.{field}"), value, defaults)?;
+    }
+    return Ok(());
+  }
   let leaf = key.rsplit('.').next().unwrap_or(key);
 
   if matches!(
@@ -1628,7 +1801,7 @@ pub fn validate_config_value(key: &str, value: &Value, defaults: &Value) -> Resu
             "invalid app config value for `{key}`: expected string"
           )));
         };
-        if matches!(key, "server.externalUrl" | "indexer.provider.endpoint") {
+        if key == "server.externalUrl" || key == "indexer.provider.endpoint" {
           validate_http_url_field(key, s.trim())?;
         }
       }
@@ -1638,7 +1811,9 @@ pub fn validate_config_value(key: &str, value: &Value, defaults: &Value) -> Resu
             "invalid app config value for `{key}`: expected array"
           )));
         };
-        if default_arr.first().is_some_and(Value::is_string) && !arr.iter().all(Value::is_string) {
+        if (key == "server.hosts" || default_arr.first().is_some_and(Value::is_string))
+          && !arr.iter().all(Value::is_string)
+        {
           return Err(DomainError::Validation(format!(
             "invalid app config value for `{key}`: expected array of strings"
           )));
@@ -1687,7 +1862,7 @@ pub fn is_allowed_config_key(key: &str) -> bool {
     }
     has_child = true;
   }
-  has_child && ALLOWED_CONFIG_ROOTS.contains(&root)
+  (has_child || root == "indexer") && ALLOWED_CONFIG_ROOTS.contains(&root)
 }
 
 fn schema_default_app_config_json(baseline: &RuntimeAppConfigBaseline) -> Value {
@@ -1893,7 +2068,12 @@ pub fn default_app_config_json(baseline: &RuntimeAppConfigBaseline) -> Value {
       && !is_secret_config_key(&key)
       && !matches!(
         key.as_str(),
-        "storages.blob.storage" | "storages.avatar.storage" | "storages.comment-attachments.storage"
+        "storages.blob.storage"
+          | "storages.avatar.storage"
+          | "storages.comment-attachments.storage"
+          | "server.externalUrl"
+          | "server.hosts"
+          | "server.path"
       )
       && let Some(val) = baseline.lookup_file_config_value(&key)
     {
@@ -1911,6 +2091,92 @@ pub fn default_app_config_json(baseline: &RuntimeAppConfigBaseline) -> Value {
     );
   }
   tree
+}
+
+pub async fn load_indexer_config_rows<'a>(
+  executor: impl sqlx::PgExecutor<'a>,
+) -> Result<Vec<(String, Value)>, DomainError> {
+  sqlx::query_as(
+    "SELECT id, value FROM public.app_configs
+     WHERE id IN ('indexer', 'indexer.enabled', 'indexer.provider', 'indexer.provider.type',
+                  'indexer.provider.endpoint', 'indexer.provider.apiKey',
+                  'indexer.provider.username', 'indexer.provider.password')
+     ORDER BY id ASC",
+  )
+  .fetch_all(executor)
+  .await
+  .map_err(|e| DomainError::Internal(format!("load indexer app config: {e}")))
+}
+
+pub fn merge_indexer_config(file: Option<&Value>, rows: &[(String, Value)]) -> Value {
+  let mut config =
+    json!({"indexer": {"enabled": false, "provider": {"type": "embedded", "endpoint": "", "username": ""}}});
+  if let Some(file) = file {
+    for key in ["endpoint", "apiKey", "username", "password"] {
+      if let Some(value) = file.get(key) {
+        apply_indexer_value(&mut config, &format!("indexer.provider.{key}"), value);
+      }
+    }
+    apply_indexer_value(&mut config, "indexer", file);
+  }
+  for (key, value) in rows {
+    apply_indexer_value(&mut config, key, value);
+  }
+  config["indexer"].take()
+}
+
+fn apply_indexer_value(config: &mut Value, key: &str, value: &Value) {
+  match (key, value) {
+    ("indexer" | "indexer.provider", Value::Object(fields)) => {
+      for (field, value) in fields {
+        apply_indexer_value(config, &format!("{key}.{field}"), value);
+      }
+    }
+    ("indexer.provider", Value::String(_)) => apply_indexer_value(config, "indexer.provider.type", value),
+    ("indexer.enabled", Value::Bool(_)) => set_nested_path(config, key, value.clone()),
+    (
+      "indexer.provider.type"
+      | "indexer.provider.endpoint"
+      | "indexer.provider.apiKey"
+      | "indexer.provider.username"
+      | "indexer.provider.password",
+      Value::String(s),
+    ) if !s.trim().is_empty() => set_nested_path(config, key, value.clone()),
+    _ => {}
+  }
+}
+
+fn validate_indexer_config(
+  config: &Value,
+  startup: &IndexerStartupOverrides,
+  role: ServerRole,
+) -> Result<(), DomainError> {
+  let (enabled, provider, endpoint) = startup.resolve(config);
+  if !enabled {
+    return Ok(());
+  }
+  validate_indexer_provider(&provider)?;
+  if provider == "embedded" {
+    if role != ServerRole::Allinone {
+      return Err(DomainError::Validation(
+        "Embedded search requires --role allinone".into(),
+      ));
+    }
+  } else if !is_valid_http_url(endpoint) {
+    return Err(DomainError::Validation(
+      "An enabled remote indexer requires an HTTP or HTTPS endpoint".into(),
+    ));
+  }
+  Ok(())
+}
+
+fn validate_indexer_provider(provider: &str) -> Result<(), DomainError> {
+  if matches!(provider.trim(), "embedded" | "elasticsearch" | "manticoresearch") {
+    return Ok(());
+  }
+  Err(DomainError::Validation(
+    "Indexer provider must be embedded, elasticsearch, or manticoresearch".into(),
+  ))
 }
 
 fn set_nested_path(root: &mut Value, dotted_path: &str, value: Value) {
@@ -1959,6 +2225,37 @@ fn redact_secret_keys(root: &mut Value) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn startup_config_database_keys_are_selfhosted_only() {
+    for key in [
+      "server.externalUrl",
+      "server.hosts",
+      "crypto.privateKey",
+      "copilot.byok.keyring",
+      "indexer",
+      "indexer.enabled",
+      "indexer.provider",
+      "indexer.provider.type",
+      "indexer.provider.endpoint",
+      "indexer.provider.username",
+      "indexer.provider.apiKey",
+      "indexer.provider.password",
+    ] {
+      assert!(is_db_overridable_config_key(key, true), "{key}");
+      assert!(!is_db_overridable_config_key(key, false), "{key}");
+    }
+    for key in [
+      "server.host",
+      "server.https",
+      "server.path",
+      "server.port",
+      "server.listenAddr",
+    ] {
+      assert!(!is_db_overridable_config_key(key, true), "{key}");
+      assert!(!is_db_overridable_config_key(key, false), "{key}");
+    }
+  }
 
   fn with_unsplash_config(selfhosted: bool, test: impl AsyncFnOnce(AppConfigService)) {
     use test_db_harness::{migrations, pg};
