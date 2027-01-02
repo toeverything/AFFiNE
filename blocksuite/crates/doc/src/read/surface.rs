@@ -333,7 +333,35 @@ fn field_string(v: &JsonValue, key: &str, default: &str) -> String {
     v[key].as_str().unwrap_or(default).into()
 }
 fn field_number(v: &JsonValue, key: &str, default: f64) -> f64 {
-    v[key].as_f64().unwrap_or(default)
+    v[key].as_f64().filter(|n| n.is_finite()).unwrap_or(default)
+}
+fn json_exact_i64(v: &JsonValue) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64().and_then(|n| {
+            if n.is_finite() && n.fract() == 0.0 && n >= (i64::MIN as f64) && n < (i64::MAX as f64)
+            {
+                Some(n as i64)
+            } else {
+                None
+            }
+        })
+    })
+}
+fn field_i32(v: &JsonValue, key: &str, default: i32) -> i32 {
+    let value = &v[key];
+    if let Some(n) = value.as_i64() {
+        return i32::try_from(n).unwrap_or(default);
+    }
+    value
+        .as_f64()
+        .and_then(|n| {
+            if n.is_finite() && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) {
+                Some(n as i32)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(default)
 }
 fn color(value: &JsonValue, default: &str) -> ColorValue {
     if let (Some(light), Some(dark)) = (value["light"].as_str(), value["dark"].as_str()) {
@@ -421,7 +449,11 @@ impl SurfaceElement {
                         Some("ellipse") => ShapeType::Ellipse,
                         _ => ShapeType::Rect,
                     },
-                    xywh,
+                    xywh: if v["xywh"].is_null() {
+                        [0.0, 0.0, 100.0, 100.0]
+                    } else {
+                        xywh
+                    },
                     radius: match field_number(&v, "radius", 0.) {
                         0.0 if v["shapeType"] == "rounded" => 0.1,
                         r => r,
@@ -588,8 +620,8 @@ impl SurfaceElement {
                     }
                 }
                 SurfaceElementKind::Mindmap(SurfaceMindmap {
-                    layout_type: MindmapLayoutType::from_wire(v["layoutType"].as_i64()),
-                    style: MindmapStyle::from_wire(v["style"].as_i64()),
+                    layout_type: MindmapLayoutType::from_wire(json_exact_i64(&v["layoutType"])),
+                    style: MindmapStyle::from_wire(json_exact_i64(&v["style"])),
                     nodes,
                 })
             }
@@ -602,7 +634,7 @@ impl SurfaceElement {
             index: field_string(&v, "index", ""),
             hidden: v["hidden"].as_bool().unwrap_or(false),
             locked_by_self: v["lockedBySelf"].as_bool().unwrap_or(false),
-            seed: field_number(&v, "seed", 1.) as i32,
+            seed: field_i32(&v, "seed", 1),
             rotate: field_number(&v, "rotate", 0.),
             kind,
             props: match v {
@@ -667,6 +699,151 @@ mod tests {
                 .ok()
                 .and_then(|v| v.try_into().ok());
             assert_eq!(coordinates::<2>(&val), expected, "val={val:?}");
+        }
+    }
+
+    #[test]
+    fn mindmap_enums_seed_bounds_and_shape_xywh_default_match_wire_semantics() {
+        use super::{
+            MindmapLayoutType, MindmapStyle, RichText, SurfaceElement, SurfaceElementKind,
+        };
+
+        let mindmap_cases = [
+            (
+                json!(0),
+                json!(1),
+                MindmapLayoutType::Right,
+                MindmapStyle::One,
+            ),
+            (
+                json!(1),
+                json!(2),
+                MindmapLayoutType::Left,
+                MindmapStyle::Two,
+            ),
+            (
+                json!(2),
+                json!(3),
+                MindmapLayoutType::Balance,
+                MindmapStyle::Three,
+            ),
+            (
+                json!(0.0),
+                json!(4.0),
+                MindmapLayoutType::Right,
+                MindmapStyle::Four,
+            ),
+            (
+                json!(1.0),
+                json!(2.0),
+                MindmapLayoutType::Left,
+                MindmapStyle::Two,
+            ),
+            (
+                json!(2.0),
+                json!(3.0),
+                MindmapLayoutType::Balance,
+                MindmapStyle::Three,
+            ),
+            (
+                json!(1.5),
+                json!(2.5),
+                MindmapLayoutType::Right,
+                MindmapStyle::One,
+            ),
+            (
+                json!(1e30),
+                json!(-1e30),
+                MindmapLayoutType::Right,
+                MindmapStyle::One,
+            ),
+            (
+                json!("2"),
+                json!(null),
+                MindmapLayoutType::Right,
+                MindmapStyle::One,
+            ),
+        ];
+        for (layout_type, style, expected_layout, expected_style) in mindmap_cases {
+            let el = SurfaceElement::from_properties(
+                "mm".into(),
+                json!({
+                    "type": "mindmap",
+                    "layoutType": layout_type,
+                    "style": style,
+                }),
+                RichText::default(),
+            );
+            let SurfaceElementKind::Mindmap(mm) = el.kind else {
+                panic!("expected mindmap");
+            };
+            assert_eq!(mm.layout_type, expected_layout, "layout={layout_type:?}");
+            assert_eq!(mm.style, expected_style, "style={style:?}");
+        }
+
+        let seed_cases = [
+            (json!(null), 1),
+            (json!("bad"), 1),
+            (json!(0), 0),
+            (json!(-42), -42),
+            (json!(i32::MIN), i32::MIN),
+            (json!(i32::MAX), i32::MAX),
+            (json!(i64::from(i32::MAX) + 1), 1),
+            (json!(i64::from(i32::MIN) - 1), 1),
+            (json!(42.0), 42),
+            (json!(42.9), 42),
+            (json!(1e20), 1),
+            (json!(-1e20), 1),
+        ];
+        for (seed, expected) in seed_cases {
+            let el = SurfaceElement::from_properties(
+                "sh".into(),
+                json!({
+                    "type": "shape",
+                    "seed": seed,
+                }),
+                RichText::default(),
+            );
+            assert_eq!(el.seed, expected, "seed={seed:?}");
+            let SurfaceElementKind::Shape(shape) = el.kind else {
+                panic!("expected shape");
+            };
+            assert_eq!(shape.xywh, [0.0, 0.0, 100.0, 100.0]);
+        }
+
+        let shape_xywh_cases = [
+            (
+                "missing",
+                json!({ "type": "shape" }),
+                [0.0, 0.0, 100.0, 100.0],
+            ),
+            (
+                "null",
+                json!({ "type": "shape", "xywh": null }),
+                [0.0, 0.0, 100.0, 100.0],
+            ),
+            (
+                "malformed",
+                json!({ "type": "shape", "xywh": "not-json" }),
+                [0.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                "explicit-zero",
+                json!({ "type": "shape", "xywh": "[0,0,0,0]" }),
+                [0.0, 0.0, 0.0, 0.0],
+            ),
+            (
+                "valid",
+                json!({ "type": "shape", "xywh": "[10,20,30,40]" }),
+                [10.0, 20.0, 30.0, 40.0],
+            ),
+        ];
+        for (name, props, expected) in shape_xywh_cases {
+            let el = SurfaceElement::from_properties("sh".into(), props, RichText::default());
+            let SurfaceElementKind::Shape(shape) = el.kind else {
+                panic!("expected shape");
+            };
+            assert_eq!(shape.xywh, expected, "shape xywh {name}");
         }
     }
 }

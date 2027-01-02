@@ -7,7 +7,7 @@ use y_octo::{
     TypePath, TypeTarget,
 };
 
-use crate::DocResult;
+use crate::{DocResult, read::TableData};
 
 use super::{
     PageCommit, PageDocSession,
@@ -48,11 +48,8 @@ pub(super) enum CellWriteTarget {
 pub(super) fn any_flat_cell(block_entries: &BTreeMap<String, SessionReadValue>) -> bool {
     block_entries
         .range("prop:cells.".to_owned()..)
-        .map_while(|(k, _)| k.strip_prefix("prop:cells."))
-        .any(|rest| {
-            rest.strip_suffix(".text")
-                .is_some_and(|ck| ck.contains(':'))
-        })
+        .take_while(|(k, _)| k.starts_with("prop:cells."))
+        .any(|(k, _)| TableData::is_flat_cell_text_key(k))
 }
 
 /// True when the block has no nested axis or cell map, every flat axis key is its own logical
@@ -68,23 +65,32 @@ pub(super) fn flat_axes_are_identity(entries: &BTreeMap<String, SessionReadValue
         {
             return false;
         }
-        for (row, set) in [(true, &mut rows), (false, &mut cols)] {
-            let (prefix, _, field) = axis_names(row);
-            if let Some((physical, attr)) =
-                key.strip_prefix(prefix).and_then(|r| r.rsplit_once('.'))
-            {
-                if attr == field && logical_id(Some(value)).is_some_and(|id| id != physical) {
-                    return false;
-                }
-                set.insert(physical);
+        if let Some((physical, attr)) = TableData::parse_flat_row_key(key) {
+            if attr == "rowId" && logical_id(Some(value)).is_some_and(|id| id != physical) {
+                return false;
             }
-        }
-        if let Some((cell, _)) = key
-            .strip_prefix("prop:cells.")
-            .and_then(|r| r.rsplit_once('.'))
-            && let Some(pair) = cell.split_once(':')
+            rows.insert(physical);
+        } else if let Some(rest) = key.strip_prefix("prop:rows.")
+            && rest.rsplit_once('.').is_some_and(|(p, _)| !p.is_empty())
         {
-            cells.push(pair);
+            return false;
+        } else if let Some((physical, attr)) = TableData::parse_flat_column_key(key) {
+            if attr == "columnId" && logical_id(Some(value)).is_some_and(|id| id != physical) {
+                return false;
+            }
+            cols.insert(physical);
+        } else if let Some(rest) = key.strip_prefix("prop:columns.")
+            && rest.rsplit_once('.').is_some_and(|(p, _)| !p.is_empty())
+        {
+            return false;
+        } else if let Some((r, c, _)) = TableData::parse_flat_cell_key(key) {
+            cells.push((r, c));
+        } else if let Some(rest) = key.strip_prefix("prop:cells.")
+            && let Some((cell, _)) = rest.rsplit_once('.')
+            && let Some((r, c)) = cell.split_once(':')
+            && (!r.is_empty() || !c.is_empty())
+        {
+            return false;
         }
     }
     cells
@@ -790,6 +796,118 @@ mod tests {
             !table
                 .cells
                 .contains_key(&("r1".to_owned(), "c1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn nested_table_splice_ignores_invalid_flat_cell_and_unknown_flat_axis_keys() {
+        let mut page = page_with(
+            "affine:table",
+            vec![
+                ("prop:cells.:c0.text", text_val("bad-flat")),
+                ("prop:rows.noise.customMeta", str_val("noise")),
+                (
+                    "prop:rows",
+                    SessionValue::Map(vec![
+                        (
+                            "r0".into(),
+                            SessionValue::Map(vec![
+                                ("rowId".into(), str_val("r0")),
+                                ("order".into(), str_val("a0")),
+                            ]),
+                        ),
+                        (
+                            "r1".into(),
+                            SessionValue::Map(vec![
+                                ("rowId".into(), str_val("r1")),
+                                ("order".into(), str_val("a1")),
+                            ]),
+                        ),
+                    ]),
+                ),
+                (
+                    "prop:columns",
+                    SessionValue::Map(vec![(
+                        "c0".into(),
+                        SessionValue::Map(vec![
+                            ("columnId".into(), str_val("c0")),
+                            ("order".into(), str_val("a0")),
+                        ]),
+                    )]),
+                ),
+                (
+                    "prop:cells",
+                    SessionValue::Map(vec![
+                        (
+                            "r0:c0".into(),
+                            SessionValue::Map(vec![("text".into(), text_val("原文"))]),
+                        ),
+                        (
+                            "r1:c0".into(),
+                            SessionValue::Map(vec![("text".into(), text_val("另行"))]),
+                        ),
+                    ]),
+                ),
+            ],
+        );
+
+        let before = page.read_page_snapshot().unwrap();
+        let before_table = page.read_table_block("tbl").unwrap().unwrap();
+        assert_eq!(before, page.read_page_snapshot_uncached().unwrap());
+
+        // Warm cached and cold uncached reserved axis IDs match and keep physical `noise`.
+        let (warm_rows, warm_cols) = page.reserved_table_axis_ids("tbl", &before_table).unwrap();
+        page.table_extra_axis_ids.borrow_mut().clear();
+        let (cold_rows, cold_cols) = page.reserved_table_axis_ids("tbl", &before_table).unwrap();
+        assert_eq!(warm_rows, cold_rows);
+        assert_eq!(warm_cols, cold_cols);
+        assert!(warm_rows.contains("noise"));
+        assert!(!warm_rows.contains(""));
+        assert!(!warm_cols.contains(""));
+
+        // Append into nested `r0:c0` without creating a shadowing flat cell key.
+        assert_eq!(
+            page.resolve_live_table_cell("tbl", "r0", "c0").unwrap(),
+            Some(super::LiveTableCell::LiveText)
+        );
+        page.stop_capturing().unwrap();
+        page.splice_table_cell_text("tbl", "r0", "c0", 2, 0, "X", 10_000)
+            .unwrap()
+            .unwrap();
+
+        let after = page.read_page_snapshot().unwrap();
+        assert_eq!(after, page.read_page_snapshot_uncached().unwrap());
+        assert!(
+            !after
+                .block("tbl")
+                .unwrap()
+                .props
+                .contains_key("prop:cells.r0:c0.text")
+        );
+        let after_table = page.read_table_block("tbl").unwrap().unwrap();
+        assert_eq!(
+            after_table.cell("r0", "c0").map(|c| c.text.plain.as_str()),
+            Some("原文X")
+        );
+        assert_eq!(
+            after_table.cell("r1", "c0").map(|c| c.text.plain.as_str()),
+            Some("另行")
+        );
+
+        // Undo restores the original nested cell value and keeps the sibling row intact.
+        page.undo().unwrap().unwrap();
+        let undone_table = page.read_table_block("tbl").unwrap().unwrap();
+        assert_eq!(
+            undone_table.cell("r0", "c0").map(|c| c.text.plain.as_str()),
+            Some("原文")
+        );
+        assert_eq!(
+            undone_table.cell("r1", "c0").map(|c| c.text.plain.as_str()),
+            Some("另行")
+        );
+        assert_eq!(
+            page.read_page_snapshot().unwrap(),
+            page.read_page_snapshot_uncached().unwrap()
         );
     }
 }

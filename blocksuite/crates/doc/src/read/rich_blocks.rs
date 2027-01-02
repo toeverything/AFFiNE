@@ -7,13 +7,6 @@ use crate::DocResult;
 
 use super::{BlockContent, RawBlock, RichText, SnapshotReader, number, string};
 
-fn is_flat_table_cell_text_key(key: &str) -> bool {
-    key.strip_prefix("prop:cells.")
-        .and_then(|rest| rest.strip_suffix(".text"))
-        .and_then(|cell_key| cell_key.split_once(':'))
-        .is_some()
-}
-
 pub(super) fn skip_prop_export(flavour: &str, key: &str, value: &SessionReadValue) -> bool {
     if super::block_lookup::trimmed_prop_bit(flavour, key, value).is_some() {
         return true;
@@ -26,7 +19,8 @@ pub(super) fn skip_prop_export(flavour: &str, key: &str, value: &SessionReadValu
         }
         "affine:table" => {
             (key == "prop:cells" && matches!(value, SessionReadValue::Map(_)))
-                || (is_flat_table_cell_text_key(key) && matches!(value, SessionReadValue::Text(_)))
+                || (TableData::is_flat_cell_text_key(key)
+                    && matches!(value, SessionReadValue::Text(_)))
         }
         _ => false,
     }
@@ -78,24 +72,11 @@ pub(crate) fn detect_table_storage_mode<'a>(
         flat_cells: false,
     };
     for key in keys {
-        if let Some(rest) = key.strip_prefix("prop:rows.")
-            && let Some((row_id, field)) = rest.rsplit_once('.')
-            && !row_id.is_empty()
-            && matches!(field, "rowId" | "order" | "backgroundColor")
-        {
+        if TableData::parse_flat_row_key(key).is_some() {
             mode.flat_rows = true;
-        } else if let Some(rest) = key.strip_prefix("prop:columns.")
-            && let Some((col_id, field)) = rest.rsplit_once('.')
-            && !col_id.is_empty()
-            && matches!(field, "columnId" | "order" | "width" | "backgroundColor")
-        {
+        } else if TableData::parse_flat_column_key(key).is_some() {
             mode.flat_cols = true;
-        } else if let Some(rest) = key.strip_prefix("prop:cells.")
-            && let Some(cell_key) = rest.strip_suffix(".text")
-            && let Some((row_id, col_id)) = cell_key.split_once(':')
-            && !row_id.is_empty()
-            && !col_id.is_empty()
-        {
+        } else if TableData::is_flat_cell_text_key(key) {
             mode.flat_cells = true;
         }
     }
@@ -134,6 +115,41 @@ pub struct TableData {
 }
 
 impl TableData {
+    /// Parse a valid flat row descriptor key `prop:rows.<id>.<field>`.
+    pub(crate) fn parse_flat_row_key(key: &str) -> Option<(&str, &str)> {
+        let (row_key, field) = key.strip_prefix("prop:rows.")?.rsplit_once('.')?;
+        (!row_key.is_empty() && matches!(field, "rowId" | "order" | "backgroundColor"))
+            .then_some((row_key, field))
+    }
+
+    /// Parse a valid flat column descriptor key `prop:columns.<id>.<field>`.
+    pub(crate) fn parse_flat_column_key(key: &str) -> Option<(&str, &str)> {
+        let (col_key, field) = key.strip_prefix("prop:columns.")?.rsplit_once('.')?;
+        (!col_key.is_empty() && matches!(field, "columnId" | "order" | "width" | "backgroundColor"))
+            .then_some((col_key, field))
+    }
+
+    /// Parse a valid flat row or column descriptor key.
+    pub(crate) fn parse_flat_axis_key(key: &str, row: bool) -> Option<(&str, &str)> {
+        if row {
+            Self::parse_flat_row_key(key)
+        } else {
+            Self::parse_flat_column_key(key)
+        }
+    }
+
+    /// Parse a valid flat cell key `prop:cells.<row>:<col>.<field>` with non-empty axis IDs.
+    pub(crate) fn parse_flat_cell_key(key: &str) -> Option<(&str, &str, &str)> {
+        let (cell_key, field) = key.strip_prefix("prop:cells.")?.rsplit_once('.')?;
+        let (row_id, col_id) = cell_key.split_once(':')?;
+        (!row_id.is_empty() && !col_id.is_empty()).then_some((row_id, col_id, field))
+    }
+
+    /// Return true when `key` is a valid flat cell text key `prop:cells.<row>:<col>.text`.
+    pub(crate) fn is_flat_cell_text_key(key: &str) -> bool {
+        matches!(Self::parse_flat_cell_key(key), Some((_, _, "text")))
+    }
+
     /// Look up one cell by `(row_id, column_id)` without allocating key strings.
     #[inline]
     pub fn cell(&self, row_id: &str, column_id: &str) -> Option<&TableCell> {
@@ -262,9 +278,7 @@ impl SnapshotReader<'_> {
         let mut raw_extra_cols: Vec<String> = Vec::new();
 
         for (key, value) in entries {
-            if let Some(rest) = key.strip_prefix("prop:rows.")
-                && let Some((row_key, field)) = rest.rsplit_once('.')
-            {
+            if let Some((row_key, field)) = TableData::parse_flat_row_key(key) {
                 let entry = flat_rows
                     .entry(row_key.to_string())
                     .or_insert_with(|| TableRow {
@@ -288,9 +302,14 @@ impl SnapshotReader<'_> {
                     }
                     _ => {}
                 }
-            } else if let Some(rest) = key.strip_prefix("prop:columns.")
-                && let Some((col_key, field)) = rest.rsplit_once('.')
+            } else if FULL
+                && let Some((row_key, _)) = key
+                    .strip_prefix("prop:rows.")
+                    .and_then(|r| r.rsplit_once('.'))
+                && !row_key.is_empty()
             {
+                raw_extra_rows.push(row_key.to_string());
+            } else if let Some((col_key, field)) = TableData::parse_flat_column_key(key) {
                 let entry = flat_cols
                     .entry(col_key.to_string())
                     .or_insert_with(|| TableColumn {
@@ -318,10 +337,14 @@ impl SnapshotReader<'_> {
                     }
                     _ => {}
                 }
-            } else if let Some(rest) = key.strip_prefix("prop:cells.")
-                && let Some((cell_key, field)) = rest.rsplit_once('.')
-                && let Some((row_id, col_id)) = cell_key.split_once(':')
+            } else if FULL
+                && let Some((col_key, _)) = key
+                    .strip_prefix("prop:columns.")
+                    .and_then(|r| r.rsplit_once('.'))
+                && !col_key.is_empty()
             {
+                raw_extra_cols.push(col_key.to_string());
+            } else if let Some((row_id, col_id, field)) = TableData::parse_flat_cell_key(key) {
                 if field == "text" {
                     let text = if let Some(props_map) = props.as_deref_mut()
                         && let SessionReadValue::Text(text_id) = value
@@ -335,6 +358,18 @@ impl SnapshotReader<'_> {
                     cells.insert((row_id.to_string(), col_id.to_string()), TableCell { text });
                 } else if FULL {
                     non_text_flat_cells.push((row_id, col_id));
+                }
+            } else if FULL
+                && let Some((cell_key, _)) = key
+                    .strip_prefix("prop:cells.")
+                    .and_then(|r| r.rsplit_once('.'))
+                && let Some((row_id, col_id)) = cell_key.split_once(':')
+            {
+                if !row_id.is_empty() {
+                    raw_extra_rows.push(row_id.to_string());
+                }
+                if !col_id.is_empty() {
+                    raw_extra_cols.push(col_id.to_string());
                 }
             }
         }
@@ -517,7 +552,7 @@ impl SnapshotReader<'_> {
                              seen: &mut HashSet<String>,
                              out: &mut Vec<String>,
                              id: &str| {
-                if !known.contains(id) && !seen.contains(id) {
+                if !id.is_empty() && !known.contains(id) && !seen.contains(id) {
                     let owned = id.to_owned();
                     seen.insert(owned.clone());
                     out.push(owned);
@@ -1281,6 +1316,170 @@ mod tests {
             panic!("expected table");
         };
         assert_eq!(direct, *from_full);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_flat_row_and_column_keys_do_not_shadow_nested_table_maps() -> DocResult {
+        let str_val = |s: &str| SessionValue::Any(Any::String(s.into()));
+        let cases = [
+            ("unknown-row-field", "prop:rows.r0.customMeta"),
+            ("empty-row-key", "prop:rows..rowId"),
+            ("unknown-col-field", "prop:columns.c0.customMeta"),
+            ("empty-col-key", "prop:columns..columnId"),
+        ];
+        for (name, extra_key) in cases {
+            let mut page = PageDocSession::new(format!("doc:table-shadow-{name}"), 81)?;
+            page.add_block("root", BlockSpec::Page { title: "T".into() }, None, None, 1)?;
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )?;
+            page.add_raw_block(
+                "tbl",
+                "affine:table",
+                1,
+                vec![
+                    (extra_key.into(), str_val("noise")),
+                    (
+                        "prop:rows".into(),
+                        SessionValue::Map(vec![(
+                            "r0".into(),
+                            SessionValue::Map(vec![
+                                ("rowId".into(), str_val("r0")),
+                                ("order".into(), str_val("a0")),
+                            ]),
+                        )]),
+                    ),
+                    (
+                        "prop:columns".into(),
+                        SessionValue::Map(vec![(
+                            "c0".into(),
+                            SessionValue::Map(vec![
+                                ("columnId".into(), str_val("c0")),
+                                ("order".into(), str_val("a0")),
+                            ]),
+                        )]),
+                    ),
+                ],
+                Some("note"),
+                None,
+                3,
+            )?;
+
+            let cached = page.read_page_snapshot()?;
+            let uncached = page.read_page_snapshot_uncached()?;
+            assert_eq!(cached, uncached, "{name}");
+            let BlockContent::Table(table) = &cached.block("tbl").expect("tbl").content else {
+                panic!("expected table");
+            };
+            assert_eq!(table.rows.len(), 1, "{name}");
+            assert_eq!(table.rows[0].row_id, "r0", "{name}");
+            assert_eq!(table.rows[0].order, "a0", "{name}");
+            assert_eq!(table.columns.len(), 1, "{name}");
+            assert_eq!(table.columns[0].column_id, "c0", "{name}");
+            assert_eq!(table.columns[0].order, "a0", "{name}");
+            assert_eq!(
+                page.read_table_block("tbl")?.as_ref(),
+                Some(table),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_flat_cell_text_keys_preserve_props_and_nested_cells_across_read_modes() -> DocResult
+    {
+        let str_val = |s: &str| SessionValue::Any(Any::String(s.into()));
+        let text_val = |s: &str| {
+            SessionValue::Text(vec![y_octo::TextDeltaOp::Insert {
+                insert: y_octo::TextInsert::Text(s.into()),
+                format: None,
+            }])
+        };
+        let bad_keys = [
+            "prop:cells.:c0.text",
+            "prop:cells.r0:.text",
+            "prop:cells.:.text",
+        ];
+
+        let mut page = PageDocSession::new("doc:table-bad-flat-cells", 82)?;
+        page.add_block("root", BlockSpec::Page { title: "T".into() }, None, None, 1)?;
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )?;
+        page.add_raw_block(
+            "tbl",
+            "affine:table",
+            1,
+            vec![
+                (bad_keys[0].into(), text_val("bad-empty-row")),
+                (bad_keys[1].into(), text_val("bad-empty-col")),
+                (bad_keys[2].into(), text_val("bad-both-empty")),
+                (
+                    "prop:rows".into(),
+                    SessionValue::Map(vec![(
+                        "r0".into(),
+                        SessionValue::Map(vec![
+                            ("rowId".into(), str_val("r0")),
+                            ("order".into(), str_val("a0")),
+                        ]),
+                    )]),
+                ),
+                (
+                    "prop:columns".into(),
+                    SessionValue::Map(vec![(
+                        "c0".into(),
+                        SessionValue::Map(vec![
+                            ("columnId".into(), str_val("c0")),
+                            ("order".into(), str_val("a0")),
+                        ]),
+                    )]),
+                ),
+                (
+                    "prop:cells".into(),
+                    SessionValue::Map(vec![(
+                        "r0:c0".into(),
+                        SessionValue::Map(vec![("text".into(), text_val("keep"))]),
+                    )]),
+                ),
+            ],
+            Some("note"),
+            None,
+            3,
+        )?;
+
+        page.snapshot_cache_mut().clear();
+        let cold = page.read_page_snapshot()?;
+        let warm = page.read_page_snapshot()?;
+        let uncached = page.read_page_snapshot_uncached()?;
+        assert_eq!(cold, uncached);
+        assert_eq!(warm, uncached);
+        let expected_tx = uncached.clone();
+        page.structural_edit(4, move |tx| {
+            assert_eq!(tx.read_page_snapshot()?, expected_tx);
+            Ok(())
+        })?;
+
+        let block = cold.block("tbl").expect("tbl");
+        for key in bad_keys {
+            assert!(block.props.contains_key(key), "missing prop {key}");
+        }
+        let BlockContent::Table(table) = &block.content else {
+            panic!("expected table");
+        };
+        assert_eq!(
+            table.cell("r0", "c0").map(|c| c.text.plain.as_str()),
+            Some("keep")
+        );
         Ok(())
     }
 }

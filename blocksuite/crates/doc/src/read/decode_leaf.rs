@@ -22,11 +22,29 @@ use super::{
     },
     content_summary::RootContentSummary,
     heading::{
-        any_as_f64, boolean, number, parse_list_type, parse_paragraph_type, str_ref, string,
-        text_align,
+        boolean, number, parse_list_type, parse_paragraph_type, str_ref, string, text_align,
     },
     rich_blocks::skip_prop_export,
 };
+
+pub(super) fn finite_f64_to_i64(value: f64) -> Option<i64> {
+    // `i64::MIN as f64` is exact (-2^63). `i64::MAX as f64` rounds up to 2^63.
+    if value.is_finite() && value >= (i64::MIN as f64) && value < (i64::MAX as f64) {
+        Some(value as i64)
+    } else {
+        None
+    }
+}
+
+pub(super) fn any_as_i64(any: &Any) -> Option<i64> {
+    match any {
+        Any::Integer(value) => Some(i64::from(*value)),
+        Any::BigInt64(value) => Some(*value),
+        Any::Float32(value) => finite_f64_to_i64(f64::from(value.0)),
+        Any::Float64(value) => finite_f64_to_i64(value.0),
+        _ => None,
+    }
+}
 
 #[derive(Default)]
 struct BlockFields {
@@ -48,7 +66,7 @@ impl BlockFields {
                 ("sys:version", SessionReadValue::Any(_)) => version_idx = Some(idx),
                 ("sys:children", SessionReadValue::Array(_)) => children_idx = Some(idx),
                 ("sys:createdAt", SessionReadValue::Any(any)) => {
-                    fields.sys_created_at = any_as_f64(any).map(|v| v as i64);
+                    fields.sys_created_at = any_as_i64(any);
                 }
                 _ => {}
             }
@@ -62,7 +80,7 @@ impl BlockFields {
         if let Some(idx) = version_idx
             && let SessionReadValue::Any(any) = &entries[idx].1
         {
-            fields.version = any_as_f64(any).map(|v| v as i64);
+            fields.version = any_as_i64(any);
         }
         if let Some(idx) = children_idx
             && let SessionReadValue::Array(array) = &entries[idx].1
@@ -130,7 +148,7 @@ impl SimpleFlavour {
 
 #[cfg(test)]
 std::thread_local! {
-    static TEST_FAIL_DECODE_BLOCK_ID: std::cell::RefCell<Option<String>> =
+    pub(super) static TEST_FAIL_DECODE_BLOCK_ID: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -1843,6 +1861,96 @@ mod tests {
         let undone = warm.read_page_snapshot()?;
         assert_eq!(undone, *cold_snap);
         assert_eq!(undone, warm.read_page_snapshot_uncached()?);
+        Ok(())
+    }
+
+    #[test]
+    fn sys_version_and_created_at_reject_non_finite_and_out_of_range_floats() -> DocResult {
+        use crate::read::BlockContent;
+        use y_octo::{TypePath, TypeTarget};
+
+        let cases: [(&str, Any, Option<i64>); 12] = [
+            ("int", Any::Integer(42), Some(42)),
+            ("bigint-max", Any::BigInt64(i64::MAX), Some(i64::MAX)),
+            (
+                "bigint-max-minus-1",
+                Any::BigInt64(i64::MAX - 1),
+                Some(i64::MAX - 1),
+            ),
+            ("bigint-min", Any::BigInt64(i64::MIN), Some(i64::MIN)),
+            ("f32-ok", Any::Float32(7.0.into()), Some(7)),
+            ("f32-nan", Any::Float32(f32::NAN.into()), None),
+            ("f32-inf", Any::Float32(f32::INFINITY.into()), None),
+            ("f64-nan", Any::Float64(f64::NAN.into()), None),
+            ("f64-pos-inf", Any::Float64(f64::INFINITY.into()), None),
+            ("f64-neg-inf", Any::Float64(f64::NEG_INFINITY.into()), None),
+            (
+                "f64-above-max",
+                Any::Float64((i64::MAX as f64).into()),
+                None,
+            ),
+            ("f64-below-min", Any::Float64((-1e30_f64).into()), None),
+        ];
+
+        let mut page = PageDocSession::new("sys-i64-bounds", 125)?;
+        let blocks = TypeTarget::Path(TypePath::root("blocks"));
+        let row_ids: Vec<SessionValue> = cases
+            .iter()
+            .map(|(name, _, _)| SessionValue::Any(Any::String(format!("row-{name}"))))
+            .collect();
+        page.inner_mut().map_set(
+            &blocks,
+            "root".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:page".into())),
+                ),
+                (
+                    "sys:children".into(),
+                    SessionValue::Array(vec![SessionValue::Any(Any::String("db".into()))]),
+                ),
+            ]),
+        )?;
+        page.inner_mut().map_set(
+            &blocks,
+            "db".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:database".into())),
+                ),
+                ("sys:children".into(), SessionValue::Array(row_ids)),
+            ]),
+        )?;
+        for (name, val, _) in &cases {
+            let id = format!("row-{name}");
+            page.inner_mut().map_set(
+                &blocks,
+                id,
+                SessionValue::Map(vec![
+                    (
+                        "sys:flavour".into(),
+                        SessionValue::Any(Any::String("affine:paragraph".into())),
+                    ),
+                    ("sys:version".into(), SessionValue::Any(val.clone())),
+                    ("sys:createdAt".into(), SessionValue::Any(val.clone())),
+                ]),
+            )?;
+        }
+
+        page.snapshot_cache_mut().clear();
+        let snap = assert_cold_stream_parity(&page, true, "sys_i64_bounds")?;
+        let BlockContent::Database(db) = &snap.block("db").expect("db").content else {
+            panic!("expected database");
+        };
+        for (idx, (name, _, expected)) in cases.iter().enumerate() {
+            let id = format!("row-{name}");
+            let node = snap.block(&id).expect("row node");
+            assert_eq!(node.version, *expected, "version for {name}");
+            assert_eq!(db.rows[idx].row_id, id);
+            assert_eq!(db.rows[idx].created_at, *expected, "created_at for {name}");
+        }
         Ok(())
     }
 }

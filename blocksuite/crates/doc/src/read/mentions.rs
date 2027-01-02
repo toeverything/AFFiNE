@@ -5,7 +5,10 @@ use std::{
 
 use y_octo::{Any, PathSegment, SessionCommit, SessionOriginKind, TextDeltaOp, TextInsert};
 
-use crate::session::{PageDocSession, SelectionSnapshot};
+use crate::{
+    DocResult,
+    session::{PageDocSession, SelectionSnapshot},
+};
 
 use super::{BlockContent, PageSnapshot, RichText, cache_assemble::resolve_node_ref};
 
@@ -146,19 +149,28 @@ impl MentionIndex {
 }
 
 impl PageDocSession {
-    /// Read only the mention IDs in the current committed body.
-    pub fn referenced_mention_ids(&self) -> Option<Ref<'_, BTreeSet<String>>> {
+    /// Read the mention IDs in the current committed body.
+    ///
+    /// Returns `Ok(None)` while a transaction is open and returns snapshot read errors without
+    /// poisoning the index.
+    pub fn try_referenced_mention_ids(&self) -> DocResult<Option<Ref<'_, BTreeSet<String>>>> {
         if self.tx_depth() != 0 {
-            return None;
+            return Ok(None);
         }
         let index = self.mention_index().borrow();
         if index.initialized && index.dirty.is_empty() && index.topology.is_empty() {
-            return Some(Ref::map(index, |index| &index.ids));
+            return Ok(Some(Ref::map(index, |index| &index.ids)));
         }
         drop(index);
+        let page = match self.read_page_snapshot_arc() {
+            Ok(page) => page,
+            Err(err) => {
+                self.mention_index().borrow_mut().invalidate();
+                return Err(err);
+            }
+        };
         {
             let mut index = self.mention_index().borrow_mut();
-            let page = self.read_page_snapshot_arc().ok()?;
             let cache = self.snapshot_cache_mut();
             if !index.initialized
                 || cache.assembled_paths.is_empty()
@@ -180,7 +192,14 @@ impl PageDocSession {
                 }
             }
         }
-        Some(Ref::map(self.mention_index().borrow(), |index| &index.ids))
+        Ok(Some(Ref::map(self.mention_index().borrow(), |index| {
+            &index.ids
+        })))
+    }
+
+    /// Read only the mention IDs in the current committed body.
+    pub fn referenced_mention_ids(&self) -> Option<Ref<'_, BTreeSet<String>>> {
+        self.try_referenced_mention_ids().ok().flatten()
     }
 
     #[cfg(test)]
@@ -346,6 +365,93 @@ mod tests {
         page.remove_text("p1", "prop:text", 0, 1, 14)?;
         assert!(page.referenced_mention_ids().unwrap().is_empty());
         assert_eq!(page.mention_full_scans(), scans);
+        Ok(())
+    }
+
+    #[test]
+    fn try_referenced_mention_ids_reports_errors_separately_from_open_tx_and_recovers() -> DocResult
+    {
+        let mut page = PageDocSession::new("mention-errors", 311)?;
+        page.add_block("root", BlockSpec::Page { title: "".into() }, None, None, 1)?;
+        page.add_block(
+            "p0",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "".into(),
+            },
+            Some("root"),
+            None,
+            2,
+        )?;
+        page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "".into(),
+            },
+            Some("root"),
+            None,
+            3,
+        )?;
+        let mention = |id: &str| TextDeltaOp::Insert {
+            insert: TextInsert::Text(" ".into()),
+            format: Some(TextAttributes::from([(
+                "mention".into(),
+                Any::Object(Box::new(
+                    [("member".into(), Any::String(id.into()))]
+                        .into_iter()
+                        .collect(),
+                )),
+            )])),
+        };
+        page.apply_text_delta("p0", "prop:text", &[mention("alice")], 4)?;
+
+        // Open transaction returns Ok(None), distinct from a snapshot decode error.
+        page.structural_edit(5, |tx| {
+            assert!(tx.try_referenced_mention_ids()?.is_none());
+            Ok(())
+        })?;
+
+        // Cold decode failure returns Err and does not poison the index for later reads.
+        page.snapshot_cache_mut().clear();
+        crate::read::decode_leaf::TEST_FAIL_DECODE_BLOCK_ID.with(|cell| {
+            *cell.borrow_mut() = Some("p0".into());
+        });
+        assert!(page.try_referenced_mention_ids().is_err());
+        let after_cold_err = page.try_referenced_mention_ids()?.expect("recovered cold");
+        assert_eq!(*after_cold_err, BTreeSet::from(["alice".into()]));
+        drop(after_cold_err);
+        let scans_after_cold = page.mention_full_scans();
+        assert_eq!(scans_after_cold, 1);
+
+        // Warm dirty failure invalidates the index so the next read rebuilds with a full scan.
+        page.apply_text_delta("p1", "prop:text", &[mention("bob")], 6)?;
+        crate::read::decode_leaf::TEST_FAIL_DECODE_BLOCK_ID.with(|cell| {
+            *cell.borrow_mut() = Some("p1".into());
+        });
+        assert!(page.try_referenced_mention_ids().is_err());
+        let after_warm_err = page.try_referenced_mention_ids()?.expect("recovered warm");
+        assert_eq!(
+            *after_warm_err,
+            BTreeSet::from(["alice".into(), "bob".into()])
+        );
+        drop(after_warm_err);
+        assert_eq!(page.mention_full_scans(), scans_after_cold + 1);
+
+        // Legacy Option wrapper also invalidates on error and rebuilds on the next read.
+        let scans_before_opt = page.mention_full_scans();
+        page.apply_text_delta("p1", "prop:text", &[mention("carol")], 7)?;
+        crate::read::decode_leaf::TEST_FAIL_DECODE_BLOCK_ID.with(|cell| {
+            *cell.borrow_mut() = Some("p1".into());
+        });
+        assert!(page.referenced_mention_ids().is_none());
+        let after_opt_err = page.referenced_mention_ids().expect("recovered option");
+        assert_eq!(
+            *after_opt_err,
+            BTreeSet::from(["alice".into(), "bob".into(), "carol".into()])
+        );
+        drop(after_opt_err);
+        assert_eq!(page.mention_full_scans(), scans_before_opt + 1);
         Ok(())
     }
 }

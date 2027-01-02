@@ -18,6 +18,7 @@ use super::{
     block_lookup::{TrimmedPropsMeta, standard_trimmed_mask},
     cache::{LeafMap, SnapshotReadCache, snapshot_reader},
     content_summary::{NodeContentFlags, RootContentSummary},
+    decode_leaf::finite_f64_to_i64,
 };
 
 pub(crate) use super::cached_leaf::CachedLeafBlock;
@@ -698,7 +699,7 @@ fn row_created_at(child: &BlockNode, sys_created_at: Option<i64>) -> Option<i64>
         .get("prop:meta:createdAt")
         .and_then(|v| {
             v.as_i64()
-                .or_else(|| v.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))
+                .or_else(|| v.as_f64().and_then(finite_f64_to_i64))
         })
         .or(sys_created_at)
 }

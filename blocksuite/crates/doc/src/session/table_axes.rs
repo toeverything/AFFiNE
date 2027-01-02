@@ -92,10 +92,10 @@ impl PageDocSession {
         let (prefix, group, field) = axis_names(row);
         let mut keys = AxisKeys::default();
         for (key, value) in entries.range(prefix.to_owned()..) {
-            let Some(rest) = key.strip_prefix(prefix) else {
+            if !key.starts_with(prefix) {
                 break;
-            };
-            if let Some((physical, attr)) = rest.rsplit_once('.') {
+            }
+            if let Some((physical, attr)) = TableData::parse_flat_axis_key(key, row) {
                 let id = keys
                     .flat
                     .entry(physical.to_owned())
@@ -338,7 +338,9 @@ impl PageDocSession {
         let mut nested_cells = None;
         for (key, value) in self.session.read_map(&block)? {
             if let Some(rest) = key.strip_prefix("prop:rows.") {
-                if let Some((physical, attr)) = rest.rsplit_once('.') {
+                if let Some((physical, attr)) = rest.rsplit_once('.')
+                    && !physical.is_empty()
+                {
                     insert_str(&mut rows, physical);
                     if attr == "rowId"
                         && let Some(logical) = logical_id(Some(&value))
@@ -347,7 +349,9 @@ impl PageDocSession {
                     }
                 }
             } else if let Some(rest) = key.strip_prefix("prop:columns.") {
-                if let Some((physical, attr)) = rest.rsplit_once('.') {
+                if let Some((physical, attr)) = rest.rsplit_once('.')
+                    && !physical.is_empty()
+                {
                     insert_str(&mut cols, physical);
                     if attr == "columnId"
                         && let Some(logical) = logical_id(Some(&value))
@@ -359,8 +363,12 @@ impl PageDocSession {
                 if let Some((cell, _)) = rest.rsplit_once('.')
                     && let Some((r, c)) = cell.split_once(':')
                 {
-                    insert_str(&mut rows, r);
-                    insert_str(&mut cols, c);
+                    if !r.is_empty() {
+                        insert_str(&mut rows, r);
+                    }
+                    if !c.is_empty() {
+                        insert_str(&mut cols, c);
+                    }
                 }
             } else if let SessionReadValue::Map(id) = value {
                 match key.as_str() {
@@ -392,8 +400,12 @@ impl PageDocSession {
         if let Some(cells) = nested_cells {
             for (key, _) in self.session.read_map(&cells)? {
                 if let Some((r, c)) = key.split_once(':') {
-                    insert_str(&mut rows, r);
-                    insert_str(&mut cols, c);
+                    if !r.is_empty() {
+                        insert_str(&mut rows, r);
+                    }
+                    if !c.is_empty() {
+                        insert_str(&mut cols, c);
+                    }
                 }
             }
         }

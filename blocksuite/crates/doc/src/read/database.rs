@@ -6,9 +6,10 @@ use y_octo::{Any, SessionReadValue, TypeIdentity, TypeTarget};
 use crate::{DocResult, session::PageDocSession};
 
 use super::database_views::parse_views;
+use super::decode_leaf::{any_as_i64, finite_f64_to_i64};
 use super::{
     BlockContent, BlockNode, DatabaseView, MAX_BLOCK_DEPTH, RawBlock, RichText, SnapshotReadMode,
-    SnapshotReader, any_as_f64,
+    SnapshotReader,
 };
 
 pub(super) fn read_child_ids(page: &PageDocSession, target: &TypeTarget) -> DocResult<Vec<String>> {
@@ -110,29 +111,13 @@ impl DatabaseCellValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Integer(n) => Some(*n),
-            Self::Number(n) if n.is_finite() => Some(*n as i64),
-            Self::Text(s) => {
-                let trimmed = s.trim();
-                trimmed
-                    .parse::<i64>()
-                    .ok()
-                    .or_else(|| parse_finite_number_str(trimmed).map(|n| n as i64))
-            }
-            Self::RichText(rt) => {
-                let trimmed = rt.plain.trim();
-                trimmed
-                    .parse::<i64>()
-                    .ok()
-                    .or_else(|| parse_finite_number_str(trimmed).map(|n| n as i64))
-            }
+            Self::Number(n) => finite_f64_to_i64(*n),
+            Self::Text(s) => parse_i64_str(s),
+            Self::RichText(rt) => parse_i64_str(&rt.plain),
             Self::Json(v) => v
                 .as_i64()
-                .or_else(|| v.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))
-                .or_else(|| {
-                    v.as_str()
-                        .and_then(parse_finite_number_str)
-                        .map(|n| n as i64)
-                }),
+                .or_else(|| v.as_f64().and_then(finite_f64_to_i64))
+                .or_else(|| v.as_str().and_then(parse_i64_str)),
             _ => None,
         }
     }
@@ -343,7 +328,7 @@ impl SnapshotReader<'_> {
                             .get(&child.id)
                             .and_then(|raw| raw.entries.get("sys:createdAt"))
                             .and_then(|v| match v {
-                                SessionReadValue::Any(any) => any_as_f64(any).map(|n| n as i64),
+                                SessionReadValue::Any(any) => any_as_i64(any),
                                 _ => None,
                             })
                     });
@@ -669,8 +654,9 @@ fn decode_any_cell_value(any: &Any, mode: SnapshotReadMode) -> DatabaseCellValue
         Any::False => DatabaseCellValue::Bool(false),
         Any::Integer(v) => DatabaseCellValue::Integer(i64::from(*v)),
         Any::BigInt64(v) => DatabaseCellValue::Integer(*v),
-        Any::Float32(v) => DatabaseCellValue::Number(f64::from(v.0)),
-        Any::Float64(v) => DatabaseCellValue::Number(v.0),
+        Any::Float32(v) if v.0.is_finite() => DatabaseCellValue::Number(f64::from(v.0)),
+        Any::Float64(v) if v.0.is_finite() => DatabaseCellValue::Number(v.0),
+        Any::Float32(_) | Any::Float64(_) => DatabaseCellValue::Null,
         Any::String(s) => DatabaseCellValue::Text(s.clone()),
         Any::Array(items) if items.iter().all(|v| matches!(v, Any::String(_))) => {
             DatabaseCellValue::MultiSelect(dedup_strings(items.iter().filter_map(|v| match v {
@@ -689,7 +675,12 @@ fn decode_json_cell_value(value: &JsonValue, mode: SnapshotReadMode) -> Database
         JsonValue::Number(n) => n
             .as_i64()
             .map(DatabaseCellValue::Integer)
-            .unwrap_or_else(|| DatabaseCellValue::Number(n.as_f64().unwrap_or(0.0))),
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|v| v.is_finite())
+                    .map(DatabaseCellValue::Number)
+            })
+            .unwrap_or(DatabaseCellValue::Null),
         JsonValue::String(s) => DatabaseCellValue::Text(s.clone()),
         JsonValue::Array(_) | JsonValue::Object(_) => serde_json::from_value::<Any>(value.clone())
             .ok()
@@ -731,10 +722,22 @@ fn parse_columns(value: Option<&JsonValue>) -> Vec<DatabaseColumn> {
         .collect()
 }
 
+fn parse_i64_str(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let digits = trimmed
+        .strip_prefix('+')
+        .or_else(|| trimmed.strip_prefix('-'))
+        .unwrap_or(trimmed);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.parse::<i64>().ok();
+    }
+    parse_finite_number_str(trimmed).and_then(finite_f64_to_i64)
+}
+
 fn json_as_i64(value: &JsonValue) -> Option<i64> {
     value
         .as_i64()
-        .or_else(|| value.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))
+        .or_else(|| value.as_f64().and_then(finite_f64_to_i64))
 }
 
 impl PageDocSession {
@@ -860,5 +863,179 @@ mod tests {
         let empty_tbl = TableData::default();
         assert_eq!(empty_tbl.cell("", ""), None);
         let _ = BTreeMap::<(String, String), DatabaseCellValue>::new();
+    }
+
+    #[test]
+    fn non_finite_database_cell_floats_fail_closed_and_as_i64_checks_bounds() -> crate::DocResult {
+        use crate::{read::BlockContent, session::PageDocSession};
+        use y_octo::{Any, SessionReadValue, SessionValue, TypePath, TypeTarget};
+
+        let mut page = PageDocSession::new("db-nonfinite", 126)?;
+        let cases: [(&str, Any, DatabaseCellValue); 8] = [
+            (
+                "f32-ok",
+                Any::Float32((1.5_f32).into()),
+                DatabaseCellValue::Number(1.5),
+            ),
+            (
+                "f64-ok",
+                Any::Float64((-2.25_f64).into()),
+                DatabaseCellValue::Number(-2.25),
+            ),
+            (
+                "f32-nan",
+                Any::Float32(f32::NAN.into()),
+                DatabaseCellValue::Null,
+            ),
+            (
+                "f32-pos-inf",
+                Any::Float32(f32::INFINITY.into()),
+                DatabaseCellValue::Null,
+            ),
+            (
+                "f32-neg-inf",
+                Any::Float32(f32::NEG_INFINITY.into()),
+                DatabaseCellValue::Null,
+            ),
+            (
+                "f64-nan",
+                Any::Float64(f64::NAN.into()),
+                DatabaseCellValue::Null,
+            ),
+            (
+                "f64-pos-inf",
+                Any::Float64(f64::INFINITY.into()),
+                DatabaseCellValue::Null,
+            ),
+            (
+                "f64-neg-inf",
+                Any::Float64(f64::NEG_INFINITY.into()),
+                DatabaseCellValue::Null,
+            ),
+        ];
+        for (name, any, expected) in &cases {
+            let decoded =
+                page.decode_database_cell_read_value(&SessionReadValue::Any(any.clone()))?;
+            assert_eq!(decoded, *expected, "direct decode {name}");
+        }
+
+        // End-to-end snapshot keeps PartialEq reflexivity and cached/uncached parity.
+        let blocks = TypeTarget::Path(TypePath::root("blocks"));
+        page.inner_mut().map_set(
+            &blocks,
+            "root".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:page".into())),
+                ),
+                (
+                    "sys:children".into(),
+                    SessionValue::Array(vec![SessionValue::Any(Any::String("db".into()))]),
+                ),
+            ]),
+        )?;
+        let cell_entries: Vec<(String, SessionValue)> = cases
+            .iter()
+            .map(|(name, any, _)| {
+                (
+                    (*name).to_owned(),
+                    SessionValue::Map(vec![("value".into(), SessionValue::Any(any.clone()))]),
+                )
+            })
+            .collect();
+        page.inner_mut().map_set(
+            &blocks,
+            "db".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:database".into())),
+                ),
+                (
+                    "sys:children".into(),
+                    SessionValue::Array(vec![SessionValue::Any(Any::String("r0".into()))]),
+                ),
+                (
+                    "prop:cells".into(),
+                    SessionValue::Map(vec![("r0".into(), SessionValue::Map(cell_entries))]),
+                ),
+            ]),
+        )?;
+        page.inner_mut().map_set(
+            &blocks,
+            "r0".into(),
+            SessionValue::Map(vec![
+                (
+                    "sys:flavour".into(),
+                    SessionValue::Any(Any::String("affine:paragraph".into())),
+                ),
+                (
+                    "prop:meta:createdAt".into(),
+                    SessionValue::Any(Any::Float64((1e30_f64).into())),
+                ),
+                (
+                    "sys:createdAt".into(),
+                    SessionValue::Any(Any::Integer(12345)),
+                ),
+            ]),
+        )?;
+
+        let cached = page.read_page_snapshot_arc()?;
+        let uncached = page.read_page_snapshot_uncached()?;
+        assert_eq!(*cached, *cached);
+        assert_eq!(*cached, uncached);
+        let BlockContent::Database(db) = &cached.block("db").expect("db").content else {
+            panic!("expected database");
+        };
+        assert_eq!(db.rows[0].created_at, Some(12345));
+        for (name, _, expected) in &cases {
+            assert_eq!(db.cell("r0", name), Some(expected), "snapshot cell {name}");
+        }
+
+        // `as_i64` rejects non-finite and out-of-range floats instead of saturating.
+        for (val, expected) in [
+            (DatabaseCellValue::Number(42.0), Some(42)),
+            (DatabaseCellValue::Number(f64::NAN), None),
+            (DatabaseCellValue::Number(f64::INFINITY), None),
+            (DatabaseCellValue::Number(i64::MAX as f64), None),
+            (DatabaseCellValue::Number(-1e30), None),
+            (DatabaseCellValue::Json(serde_json::json!(1e30)), None),
+        ] {
+            assert_eq!(val.as_i64(), expected, "as_i64({val:?})");
+        }
+
+        // Integer strings parse with exact `i64` range across Text, RichText, and Json(String).
+        for (raw, expected) in [
+            ("9223372036854775807", Some(i64::MAX)),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("9223372036854775808", None),
+            ("-9223372036854775809", None),
+            ("9007199254740993", Some(9_007_199_254_740_993)),
+            ("42.5", Some(42)),
+            ("1e5", Some(100_000)),
+            ("1e30", None),
+        ] {
+            assert_eq!(
+                DatabaseCellValue::Text(raw.into()).as_i64(),
+                expected,
+                "Text({raw})"
+            );
+            assert_eq!(
+                DatabaseCellValue::RichText(RichText {
+                    plain: raw.into(),
+                    delta: Vec::new(),
+                })
+                .as_i64(),
+                expected,
+                "RichText({raw})"
+            );
+            assert_eq!(
+                DatabaseCellValue::Json(serde_json::json!(raw)).as_i64(),
+                expected,
+                "Json({raw})"
+            );
+        }
+        Ok(())
     }
 }

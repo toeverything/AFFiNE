@@ -195,10 +195,12 @@ impl PageDocSession {
             let prefix = format!("{group}.");
             let mut flat_axes = BTreeMap::<_, TableAxisEntry>::new();
             for (key, value) in entries.range(prefix.clone()..) {
-                let Some(rest) = key.strip_prefix(&prefix) else {
+                if !key.starts_with(&prefix) {
                     break;
-                };
-                let Some((physical, attr)) = rest.rsplit_once('.') else {
+                }
+                let Some((physical, attr)) =
+                    TableData::parse_flat_axis_key(key, group == "prop:rows")
+                else {
                     continue;
                 };
                 let axis = flat_axes
@@ -832,5 +834,167 @@ mod tests {
             Some("kept"),
             "rejected duplicate axis writes must never clear existing cell text"
         );
+    }
+
+    #[test]
+    fn trim_empty_table_tail_ignores_unknown_flat_axis_keys_for_rows_and_columns() {
+        let str_val = |s: &str| SessionValue::Any(Any::String(s.into()));
+        let text_val = |s: &str| {
+            SessionValue::Text(vec![y_octo::TextDeltaOp::Insert {
+                insert: y_octo::TextInsert::Text(s.into()),
+                format: None,
+            }])
+        };
+
+        let cases = [
+            (
+                "row-tail",
+                vec![
+                    ("prop:rows.a.customMeta", str_val("noise-a")),
+                    ("prop:rows.r0.customMeta", str_val("noise-r0")),
+                ],
+                vec![("r0", "a0"), ("r1", "a1")],
+                vec![("c0", "a0")],
+                (1usize, 0usize),
+                (1usize, 1usize),
+                ["prop:rows.a.customMeta", "prop:rows.r0.customMeta"],
+            ),
+            (
+                "col-tail",
+                vec![
+                    ("prop:columns.a.customMeta", str_val("noise-a")),
+                    ("prop:columns.c0.customMeta", str_val("noise-c0")),
+                ],
+                vec![("r0", "a0")],
+                vec![("c0", "a0"), ("c1", "a1")],
+                (0usize, 1usize),
+                (1usize, 1usize),
+                ["prop:columns.a.customMeta", "prop:columns.c0.customMeta"],
+            ),
+        ];
+
+        for (name, extra_flat, rows, cols, trim, kept_counts, keep_props) in cases {
+            let mut props: Vec<(String, SessionValue)> = extra_flat
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect();
+            props.push((
+                "prop:rows".into(),
+                SessionValue::Map(
+                    rows.iter()
+                        .map(|(id, order)| {
+                            (
+                                (*id).to_owned(),
+                                SessionValue::Map(vec![
+                                    ("rowId".into(), str_val(id)),
+                                    ("order".into(), str_val(order)),
+                                ]),
+                            )
+                        })
+                        .collect(),
+                ),
+            ));
+            props.push((
+                "prop:columns".into(),
+                SessionValue::Map(
+                    cols.iter()
+                        .map(|(id, order)| {
+                            (
+                                (*id).to_owned(),
+                                SessionValue::Map(vec![
+                                    ("columnId".into(), str_val(id)),
+                                    ("order".into(), str_val(order)),
+                                ]),
+                            )
+                        })
+                        .collect(),
+                ),
+            ));
+            let mut cell_entries = vec![(
+                "r0:c0".into(),
+                SessionValue::Map(vec![("text".into(), text_val("原文"))]),
+            )];
+            if rows.len() > 1 {
+                cell_entries.push((
+                    "r1:c0".into(),
+                    SessionValue::Map(vec![("text".into(), text_val(""))]),
+                ));
+            }
+            if cols.len() > 1 {
+                cell_entries.push((
+                    "r0:c1".into(),
+                    SessionValue::Map(vec![("text".into(), text_val(""))]),
+                ));
+            }
+            props.push(("prop:cells".into(), SessionValue::Map(cell_entries)));
+
+            let mut page = PageDocSession::new(format!("table-trim-noise-{name}"), 29).unwrap();
+            page.add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Table".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_raw_block("tbl", "affine:table", 1, props, Some("note"), None, 3)
+                .unwrap();
+
+            page.stop_capturing().unwrap();
+            page.trim_empty_table_tail("tbl", trim.0, trim.1, 10_000)
+                .unwrap()
+                .unwrap();
+
+            page.snapshot_cache_mut().clear();
+            let cold = page.read_page_snapshot().unwrap();
+            let warm = page.read_page_snapshot().unwrap();
+            let uncached = page.read_page_snapshot_uncached().unwrap();
+            assert_eq!(cold, uncached, "{name}: cold == uncached");
+            assert_eq!(warm, uncached, "{name}: warm == uncached");
+
+            let tbl_block = cold.block("tbl").expect("tbl");
+            for prop_key in keep_props {
+                assert!(
+                    tbl_block.props.contains_key(prop_key),
+                    "{name}: missing {prop_key}"
+                );
+            }
+            let table = page.read_table_block("tbl").unwrap().unwrap();
+            assert_eq!(table.rows.len(), kept_counts.0, "{name}: rows");
+            assert_eq!(table.columns.len(), kept_counts.1, "{name}: cols");
+            assert_eq!(table.rows[0].row_id, "r0", "{name}: kept row");
+            assert_eq!(table.columns[0].column_id, "c0", "{name}: kept col");
+            assert_eq!(
+                table.cell("r0", "c0").map(|c| c.text.plain.as_str()),
+                Some("原文"),
+                "{name}: kept cell text"
+            );
+
+            // Undo restores the trimmed empty tail and preserves the original content.
+            page.undo().unwrap().unwrap();
+            let undone = page.read_table_block("tbl").unwrap().unwrap();
+            assert_eq!(undone.rows.len(), rows.len(), "{name}: undo rows");
+            assert_eq!(undone.columns.len(), cols.len(), "{name}: undo cols");
+            assert_eq!(
+                undone.cell("r0", "c0").map(|c| c.text.plain.as_str()),
+                Some("原文"),
+                "{name}: undo cell text"
+            );
+            assert_eq!(
+                page.read_page_snapshot().unwrap(),
+                page.read_page_snapshot_uncached().unwrap(),
+                "{name}: undo parity"
+            );
+        }
     }
 }
