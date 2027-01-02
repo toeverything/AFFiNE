@@ -184,10 +184,13 @@ impl BlockFlow {
             }
         }
 
+        if next_visible.is_some_and(is_numbered_list) {
+            return Err((previous, 0));
+        }
+
         let top_anchor = if edited_after {
             if self.under_collapsed_heading(&note.children[..slot])
                 || prev_visible.is_some_and(is_numbered_list)
-                || next_visible.is_some_and(is_numbered_list)
             {
                 return Err((previous, 0));
             }
@@ -1809,6 +1812,139 @@ pub(super) mod tests {
                 assert_layouts_exact(&recovered, &cold, &[edited_id.as_str()], "16.6px_cold");
             })
             .unwrap();
+        });
+    }
+
+    #[test]
+    fn delete_range_splice_edited_before_refuses_following_numbered_list_renumber() {
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let titles = BTreeMap::new();
+                    let images = HashMap::new();
+                    let numbered = |idx: u32| BlockContent::List {
+                        kind: ListType::Numbered,
+                        checked: false,
+                        collapsed: false,
+                        text: rich("item"),
+                        order: None,
+                        numbered_index: Some(idx),
+                        text_align: None,
+                    };
+
+                    // Deleting a block between an edited anchor and a following numbered list
+                    // must refuse the fast splice even when `edited_after` is false.
+                    for (case_name, slot, removed_idx, next_idx) in [
+                        ("slot0_before_numbered_next", 0usize, 1usize, 2usize),
+                        ("mid_before_numbered_next", 1usize, 2usize, 3usize),
+                    ] {
+                        let mut base = page_of(5);
+                        let next_node =
+                            &mut base.root.as_mut().unwrap().children[0].children[next_idx];
+                        next_node.flavour = "affine:list".into();
+                        next_node.content = numbered(2);
+
+                        let mut flow = BlockFlow::new();
+                        let prev_rc = Rc::new(flow.layout_with_title_slot(
+                            &input(&base, &titles, &images, ui::Direction::Ltr),
+                            window,
+                            None,
+                            None,
+                            true,
+                            None,
+                        ));
+
+                        let mut edited = base.clone();
+                        let edited_children =
+                            &mut edited.root.as_mut().unwrap().children[0].children;
+                        let edited_id = edited_children[slot].id.clone();
+                        let removed_id = edited_children.remove(removed_idx).id;
+                        edited_children[slot].content = paragraph("head merged");
+                        edited_children[next_idx - 1].content = numbered(1);
+                        let next_id = edited_children[next_idx - 1].id.clone();
+                        let removed = vec![removed_id];
+
+                        let edited_in = input(&edited, &titles, &images, ui::Direction::Ltr);
+                        let _ = expect_err(
+                            flow.relayout_structural_splice(
+                                prev_rc,
+                                &edited_in,
+                                window,
+                                FlowStructuralSplice::DeleteRange {
+                                    parent_id: "note",
+                                    slot,
+                                    edited_id: Some(edited_id.as_str()),
+                                    removed_ids: &removed,
+                                    edited_after: false,
+                                },
+                                true,
+                                None,
+                            ),
+                            case_name,
+                        );
+                        let recovered =
+                            flow.layout_with_title_slot(&edited_in, window, None, None, true, None);
+                        let cold = BlockFlow::new()
+                            .layout_with_title_slot(&edited_in, window, None, None, true, None);
+                        assert_layouts_exact(
+                            &recovered,
+                            &cold,
+                            &[edited_id.as_str(), next_id.as_str()],
+                            case_name,
+                        );
+                    }
+
+                    // Control: when the following sibling is a plain paragraph, the fast splice
+                    // succeeds and matches cold layout.
+                    let ctrl_base = page_of(5);
+                    let mut ctrl_flow = BlockFlow::new();
+                    let ctrl_prev = Rc::new(ctrl_flow.layout_with_title_slot(
+                        &input(&ctrl_base, &titles, &images, ui::Direction::Ltr),
+                        window,
+                        None,
+                        None,
+                        true,
+                        None,
+                    ));
+                    let mut ctrl_edited = ctrl_base.clone();
+                    let ctrl_children =
+                        &mut ctrl_edited.root.as_mut().unwrap().children[0].children;
+                    let removed_id = ctrl_children.remove(2).id;
+                    ctrl_children[1].content = paragraph("head merged");
+                    let ctrl_removed = vec![removed_id];
+                    let ctrl_in = input(&ctrl_edited, &titles, &images, ui::Direction::Ltr);
+                    let ctrl_spliced = ctrl_flow
+                        .relayout_structural_splice(
+                            ctrl_prev,
+                            &ctrl_in,
+                            window,
+                            FlowStructuralSplice::DeleteRange {
+                                parent_id: "note",
+                                slot: 1,
+                                edited_id: Some("p1"),
+                                removed_ids: &ctrl_removed,
+                                edited_after: false,
+                            },
+                            true,
+                            None,
+                        )
+                        .ok()
+                        .expect("control non-numbered delete splice must succeed");
+                    let ctrl_cold = BlockFlow::new()
+                        .layout_with_title_slot(&ctrl_in, window, None, None, true, None);
+                    assert_layouts_exact(
+                        &ctrl_spliced,
+                        &ctrl_cold,
+                        &["p1", "p3"],
+                        "control_non_numbered_next",
+                    );
+                })
+                .unwrap();
         });
     }
 }

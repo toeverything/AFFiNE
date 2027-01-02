@@ -57,6 +57,49 @@ fn prepared_plain_utf16_len(
     crate::inline_input::utf16_len(&text.plain)
 }
 
+fn all_wrapped_lines_end_with_space(text: &str, utf16_ends: impl IntoIterator<Item = u64>) -> bool {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        return utf16_ends.into_iter().all(|utf16_end| {
+            usize::try_from(utf16_end)
+                .ok()
+                .and_then(|end| end.checked_sub(1))
+                .and_then(|idx| bytes.get(idx))
+                == Some(&b' ')
+        });
+    }
+    let mut chars = text.chars();
+    let mut units = 0usize;
+    let mut prev_end = 0usize;
+    let mut last_was_space = false;
+    for utf16_end in utf16_ends {
+        let Ok(end) = usize::try_from(utf16_end) else {
+            return false;
+        };
+        if end == 0 || end < prev_end {
+            return false;
+        }
+        if end == prev_end {
+            if !last_was_space {
+                return false;
+            }
+            continue;
+        }
+        while units < end {
+            let Some(ch) = chars.next() else {
+                return false;
+            };
+            units += ch.len_utf16();
+            last_was_space = ch == ' ';
+        }
+        if units != end || !last_was_space {
+            return false;
+        }
+        prev_end = end;
+    }
+    true
+}
+
 impl FlowPass<'_> {
     pub(super) fn paragraph_body(
         &mut self,
@@ -165,13 +208,12 @@ impl FlowPass<'_> {
                     let previous = previous
                         .filter(|(old, layout)| {
                             layout.wrap_key.is_some()
-                                && layout.lines()[..layout.lines().len() - 1]
-                                    .iter()
-                                    .all(|line| {
-                                        old.as_bytes()
-                                            .get((line.source_utf16.end as usize).saturating_sub(1))
-                                            == Some(&b' ')
-                                    })
+                                && all_wrapped_lines_end_with_space(
+                                    old,
+                                    layout.lines()[..layout.lines().len() - 1]
+                                        .iter()
+                                        .map(|line| line.source_utf16.end),
+                                )
                         })
                         .map(|(old, layout)| {
                             let prefix = text
@@ -931,5 +973,49 @@ mod adjacent_plain_tests {
             );
         });
         drop(app);
+    }
+
+    #[test]
+    fn line_ends_with_space_maps_utf16_offsets_across_multibyte_and_surrogate_text() {
+        let single_cases: [(&str, &str, u64, bool); 10] = [
+            ("ascii_space", "hello world", 6, true),
+            ("ascii_non_space", "hello world", 5, false),
+            ("ascii_zero_offset_with_leading_space", " hello", 0, false),
+            ("cjk_space_after_char", "中 a b", 2, true),
+            ("cjk_non_space_at_utf8_space_byte", "中 a123", 4, false),
+            ("emoji_surrogate_space", "😀 a", 3, true),
+            ("emoji_non_space_at_utf8_space_byte", "😀 a12", 5, false),
+            ("emoji_mid_surrogate", "😀 a", 1, false),
+            ("non_ascii_out_of_bounds", "😀 ", 10, false),
+            ("u64_max_offset", "a ", u64::MAX, false),
+        ];
+        for (label, text, utf16_end, want) in single_cases {
+            assert_eq!(
+                super::all_wrapped_lines_end_with_space(text, [utf16_end]),
+                want,
+                "{label}"
+            );
+        }
+
+        let multi_cases: [(&str, &str, &[u64], bool); 6] = [
+            ("ascii_multi_line_spaces", "one two three", &[4, 8], true),
+            ("cjk_multi_line_spaces", "中 文 测 试", &[2, 4, 6], true),
+            ("emoji_multi_line_spaces", "😀 a 🚀 b", &[3, 5, 8], true),
+            (
+                "emoji_second_line_mid_surrogate",
+                "😀 a 🚀 b",
+                &[3, 6],
+                false,
+            ),
+            ("non_monotonic_offsets_rejected", "中 文 测", &[4, 2], false),
+            ("empty_line_list_is_true", "😀", &[], true),
+        ];
+        for (label, text, ends, want) in multi_cases {
+            assert_eq!(
+                super::all_wrapped_lines_end_with_space(text, ends.iter().copied()),
+                want,
+                "{label}"
+            );
+        }
     }
 }

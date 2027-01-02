@@ -8,7 +8,7 @@ use ui::Window;
 
 use super::{
     BlockBody, BlockFlow, FlowBlock, FlowInput, FlowKind, FlowLayout, FlowStats,
-    rich_blocks::FlowEnvironment,
+    layout::is_exact_f32_int, rich_blocks::FlowEnvironment,
 };
 
 fn collect_image_targets<'a>(
@@ -54,6 +54,9 @@ impl BlockFlow {
                 lookup: prev.lookup.clone_page_facts(prev.lookup.exact_int_y()),
             });
         }
+        if !self.surface_refs_affected_by_blocks(dirty_ids).is_empty() {
+            return Err(0);
+        }
 
         let root = input.snapshot.root.as_ref().ok_or(0usize)?;
         let mut targets: HashMap<&str, &BlockNode> = HashMap::with_capacity(dirty_ids.len());
@@ -70,6 +73,9 @@ impl BlockFlow {
             }
         }
 
+        let exact_layout = prev.lookup.exact_int_y()
+            && prev.blocks.first().is_none_or(|b| is_exact_f32_int(b.y))
+            && is_exact_f32_int(prev.height);
         let mut seen_visible = BTreeSet::new();
         let mut updates: Vec<(usize, Rc<BlockBody>, f32)> = Vec::new();
         let patched = self.with_pass(
@@ -93,8 +99,28 @@ impl BlockFlow {
                         return Err(pass.stats.laid_out);
                     };
                     seen_visible.insert(block.block_id.as_str());
+                    // A callout sizes itself around its children. Allow height changes only
+                    // outside a callout and when coordinates stay exact f32 integers.
+                    let outside_callouts = !prev.lookup.has_callout()
+                        || (input.width > 1.0
+                            && block.x == 0.0
+                            && block.args.list_depth == 0
+                            && block.args.width == input.width);
                     let new_body = pass.body_for(node, block.args, env);
                     let delta_h = new_body.height - block.body.height;
+                    if !new_body.height.is_finite() || !delta_h.is_finite() {
+                        return Err(pass.stats.laid_out);
+                    }
+                    if delta_h != 0.0
+                        && (!outside_callouts
+                            || !exact_layout
+                            || !is_exact_f32_int(block.y)
+                            || !is_exact_f32_int(block.body.height)
+                            || !is_exact_f32_int(new_body.height)
+                            || !is_exact_f32_int(delta_h.abs()))
+                    {
+                        return Err(pass.stats.laid_out);
+                    }
                     updates.push((idx, new_body, delta_h));
                 }
                 Ok(())
@@ -146,20 +172,31 @@ impl BlockFlow {
         let mut acc_dy = 0.0_f32;
         let mut update_cursor = 0usize;
         for (idx, block) in blocks.iter_mut().enumerate().skip(first_idx) {
-            block.y += acc_dy;
+            let new_y = block.y + acc_dy;
+            if !is_exact_f32_int(new_y) {
+                return Err(laid_out);
+            }
+            block.y = new_y;
             if let Some((target_idx, new_body, delta_h)) = updates.get(update_cursor)
                 && *target_idx == idx
             {
                 block.body = Rc::clone(new_body);
                 acc_dy += *delta_h;
+                if !is_exact_f32_int(acc_dy.abs()) {
+                    return Err(laid_out);
+                }
                 update_cursor += 1;
             }
+        }
+        let new_height = prev.height + acc_dy;
+        if !is_exact_f32_int(new_height) {
+            return Err(laid_out);
         }
 
         Ok(FlowLayout {
             blocks,
             width: prev.width,
-            height: prev.height + acc_dy,
+            height: new_height,
             direction: prev.direction,
             stats: FlowStats { laid_out, reused },
             lookup: prev.lookup.clone_page_facts(false),
@@ -377,6 +414,302 @@ mod tests {
                             matches!(prim, Prim::Image { image, .. } if image.id == ready_img.id)
                         }));
                     }
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn relayout_image_blocks_refuses_callout_resize_and_projected_surface_ref_images() {
+        use blocksuite_playground_doc::read::{NoteDisplayMode, RichText};
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let titles = BTreeMap::new();
+                    let ready_img = Arc::new(RenderImage::new(vec![image::Frame::new(
+                        image::RgbaImage::new(200, 100),
+                    )]));
+                    let initial_slots =
+                        HashMap::from([("blob".to_string(), ImageSlot::Loading(Some((200, 100))))]);
+                    let same_height_ready = HashMap::from([(
+                        "blob".to_string(),
+                        ImageSlot::Ready(Arc::clone(&ready_img)),
+                    )]);
+                    let taller_slots =
+                        HashMap::from([("blob".to_string(), ImageSlot::Loading(Some((200, 240))))]);
+
+                    // 1. An image inside a callout can patch same-height slots in place, but a
+                    // height change must fall back so the callout box resizes around it.
+                    let mut callout_page = large_page();
+                    let callout_img = node(
+                        "callout-img",
+                        "affine:image",
+                        BlockContent::Image {
+                            source_id: "blob".into(),
+                            width: Some(200.0),
+                            height: None,
+                            caption: String::new(),
+                            text_align: None,
+                        },
+                        vec![],
+                    );
+                    callout_page.root.as_mut().unwrap().children[0].children[5] = node(
+                        "callout",
+                        "affine:callout",
+                        BlockContent::Callout {
+                            icon: "Info".into(),
+                            text: RichText::default(),
+                            background_color: None,
+                        },
+                        vec![callout_img],
+                    );
+                    let dirty_callout = BTreeSet::from(["callout-img".to_string()]);
+                    let mut callout_flow = BlockFlow::new();
+                    let prev_callout =
+                        callout_flow.layout(&input(&callout_page, &titles, &initial_slots), window);
+                    assert!(prev_callout.lookup.has_callout());
+
+                    let same_h = callout_flow
+                        .relayout_image_blocks(
+                            &prev_callout,
+                            &input(&callout_page, &titles, &same_height_ready),
+                            &dirty_callout,
+                            window,
+                        )
+                        .expect("same-height image inside callout patches in place");
+                    assert!(same_h.lookup.has_callout());
+                    assert_eq!(same_h.height, prev_callout.height);
+
+                    let taller_input = input(&callout_page, &titles, &taller_slots);
+                    let refused = callout_flow.relayout_image_blocks(
+                        &same_h,
+                        &taller_input,
+                        &dirty_callout,
+                        window,
+                    );
+                    assert_eq!(refused.err(), Some(1));
+                    let recovered = callout_flow.layout_with_title_slot(
+                        &taller_input,
+                        window,
+                        Some(&dirty_callout),
+                        None,
+                        false,
+                        None,
+                    );
+                    let cold = BlockFlow::new().layout(&taller_input, window);
+                    assert_eq!(recovered.stats.laid_out, 0);
+                    assert!(recovered.lookup.has_callout());
+                    assert_eq!(
+                        recovered.block("callout").unwrap().body.height,
+                        cold.block("callout").unwrap().body.height
+                    );
+                    assert_eq!(recovered.height, cold.height);
+
+                    // 2. An image projected into a local surface-ref must refuse the fast patch so
+                    // the surface-ref preview updates on the page pass.
+                    let sr_page = PageSnapshot {
+                        doc_id: "sr-img-relayout".into(),
+                        surface_ref_registration: Default::default(),
+                        root: Some(node(
+                            "root",
+                            "affine:page",
+                            BlockContent::Page {
+                                title: RichText::default(),
+                            },
+                            vec![
+                                node(
+                                    "note-main",
+                                    "affine:note",
+                                    BlockContent::Note {
+                                        display_mode: NoteDisplayMode::Both,
+                                        xywh: "[0,0,400,300]".into(),
+                                        background: serde_json::Value::Null,
+                                        hidden: false,
+                                    },
+                                    vec![node(
+                                        "sr",
+                                        "affine:surface-ref",
+                                        BlockContent::SurfaceRef {
+                                            reference: "frame-1".into(),
+                                            ref_flavour: "affine:frame".into(),
+                                            caption: String::new(),
+                                        },
+                                        vec![],
+                                    )],
+                                ),
+                                node(
+                                    "note-proj",
+                                    "affine:note",
+                                    BlockContent::Note {
+                                        display_mode: NoteDisplayMode::Both,
+                                        xywh: "[20,20,300,200]".into(),
+                                        background: serde_json::Value::Null,
+                                        hidden: false,
+                                    },
+                                    vec![node(
+                                        "proj-img",
+                                        "affine:image",
+                                        BlockContent::Image {
+                                            source_id: "blob".into(),
+                                            width: Some(200.0),
+                                            height: None,
+                                            caption: String::new(),
+                                            text_align: None,
+                                        },
+                                        vec![],
+                                    )],
+                                ),
+                                node(
+                                    "surface",
+                                    "affine:surface",
+                                    BlockContent::Surface {
+                                        element_count: 0,
+                                        elements: vec![],
+                                    },
+                                    vec![node(
+                                        "frame-1",
+                                        "affine:frame",
+                                        BlockContent::Frame {
+                                            title: RichText::default(),
+                                            xywh: "[0,0,400,300]".into(),
+                                        },
+                                        vec![],
+                                    )],
+                                ),
+                            ],
+                        )),
+                        detached: vec![],
+                        lookup: Default::default(),
+                    };
+                    let mut sr_flow = BlockFlow::new();
+                    let sr_prev = sr_flow.layout(&input(&sr_page, &titles, &initial_slots), window);
+                    let dirty_proj = BTreeSet::from(["proj-img".to_string()]);
+                    let sr_ready_input = input(&sr_page, &titles, &same_height_ready);
+                    let sr_res =
+                        sr_flow.relayout_image_blocks(&sr_prev, &sr_ready_input, &dirty_proj, window);
+                    assert_eq!(sr_res.err(), Some(0));
+                    let sr_recovered = sr_flow.layout_with_title_slot(
+                        &sr_ready_input,
+                        window,
+                        Some(&dirty_proj),
+                        None,
+                        false,
+                        None,
+                    );
+                    let sr_cold = BlockFlow::new().layout(&sr_ready_input, window);
+                    let sr_has_ready = |layout: &FlowLayout| {
+                        layout.block("sr").unwrap().body.prims.iter().any(|prim| {
+                            matches!(
+                                prim,
+                                Prim::ScaledNote(note)
+                                    if note.layout.block("proj-img").is_some_and(|img| {
+                                        img.body.prims.iter().any(|p| {
+                                            matches!(p, Prim::Image { image, .. } if image.id == ready_img.id)
+                                        })
+                                    })
+                            )
+                        })
+                    };
+                    assert!(!sr_has_ready(&sr_prev));
+                    assert!(sr_has_ready(&sr_recovered));
+                    assert!(sr_has_ready(&sr_cold));
+                    assert_eq!(
+                        sr_recovered.block("sr").unwrap().body.height,
+                        sr_cold.block("sr").unwrap().body.height
+                    );
+
+                    // 3. A huge image height (`2^40`) loses exact f32 integer coordinates and
+                    // must refuse the fast patch instead of collapsing following y offsets to 0.
+                    let huge_h = (1u64 << 40) as f64;
+                    let huge_page = PageSnapshot {
+                        doc_id: "huge-img-relayout".into(),
+                        surface_ref_registration: Default::default(),
+                        root: Some(node(
+                            "root",
+                            "affine:page",
+                            BlockContent::Page {
+                                title: RichText::default(),
+                            },
+                            vec![node(
+                                "note",
+                                "affine:note",
+                                BlockContent::Note {
+                                    display_mode: NoteDisplayMode::Both,
+                                    xywh: String::new(),
+                                    background: serde_json::Value::Null,
+                                    hidden: false,
+                                },
+                                vec![
+                                    node(
+                                        "huge-img",
+                                        "affine:image",
+                                        BlockContent::Image {
+                                            source_id: "blob".into(),
+                                            width: Some(200.0),
+                                            height: Some(huge_h),
+                                            caption: String::new(),
+                                            text_align: None,
+                                        },
+                                        vec![],
+                                    ),
+                                    node(
+                                        "after",
+                                        "affine:paragraph",
+                                        BlockContent::Paragraph {
+                                            kind: blocksuite_playground_doc::schema::ParagraphType::Text,
+                                            text: RichText {
+                                                plain: "tail".into(),
+                                                delta: Vec::new(),
+                                            },
+                                            collapsed: false,
+                                            text_align: None,
+                                        },
+                                        vec![],
+                                    ),
+                                ],
+                            )],
+                        )),
+                        detached: vec![],
+                        lookup: Default::default(),
+                    };
+                    let mut huge_flow = BlockFlow::new();
+                    let loading_slots = HashMap::new();
+                    let unavailable_slots =
+                        HashMap::from([("blob".to_string(), ImageSlot::Unavailable)]);
+                    let huge_prev =
+                        huge_flow.layout(&input(&huge_page, &titles, &loading_slots), window);
+                    let huge_dirty = BTreeSet::from(["huge-img".to_string()]);
+                    let huge_edited = input(&huge_page, &titles, &unavailable_slots);
+                    let huge_refused = huge_flow.relayout_image_blocks(
+                        &huge_prev,
+                        &huge_edited,
+                        &huge_dirty,
+                        window,
+                    );
+                    assert_eq!(huge_refused.err(), Some(1));
+                    let huge_recovered = huge_flow.layout_with_title_slot(
+                        &huge_edited,
+                        window,
+                        Some(&huge_dirty),
+                        None,
+                        false,
+                        None,
+                    );
+                    let huge_cold = BlockFlow::new().layout(&huge_edited, window);
+                    assert_eq!(
+                        huge_recovered.block("after").unwrap().y,
+                        huge_cold.block("after").unwrap().y
+                    );
+                    assert!(huge_recovered.block("after").unwrap().y > 0.0);
+                    assert_eq!(huge_recovered.height, huge_cold.height);
                 })
                 .unwrap();
         });

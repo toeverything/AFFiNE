@@ -291,6 +291,19 @@ impl FlowPass<'_> {
         }
     }
 
+    pub(super) fn has_canvas_frame(
+        &self,
+        node: &blocksuite_playground_doc::read::BlockNode,
+    ) -> bool {
+        self.input.typography.is_none()
+            && node
+                .props
+                .get("prop:xywh")
+                .and_then(|v| v.as_str())
+                .and_then(crate::edgeless::parse_xywh)
+                .is_some_and(|frame| frame.w > 0.0 && frame.h > 0.0)
+    }
+
     pub(super) fn block_body(
         &mut self,
         node: &blocksuite_playground_doc::read::BlockNode,
@@ -300,15 +313,6 @@ impl FlowPass<'_> {
         phone_calendar_can_add: bool,
     ) -> BlockBody {
         use super::{CodePreviewKind, EquationDraft, body};
-        let has_canvas_frame = || {
-            self.input.typography.is_none()
-                && node
-                    .props
-                    .get("prop:xywh")
-                    .and_then(|v| v.as_str())
-                    .and_then(crate::edgeless::parse_xywh)
-                    .is_some_and(|frame| frame.w > 0.0 && frame.h > 0.0)
-        };
         match &node.content {
             BlockContent::Paragraph { kind, text, .. } => {
                 let text = self.preedit_text(node).unwrap_or(text);
@@ -486,7 +490,7 @@ impl FlowPass<'_> {
                 node.props
                     .get("prop:style")
                     .and_then(|v| v.as_str())
-                    .filter(|_| has_canvas_frame()),
+                    .filter(|_| self.has_canvas_frame(node)),
                 width,
             ),
             BlockContent::EmbedLinkedDoc {
@@ -496,7 +500,7 @@ impl FlowPass<'_> {
             } => self.embed_linked_doc_body(
                 node,
                 page_id,
-                (has_canvas_frame() || matches!(style.as_str(), "list" | "vertical"))
+                (self.has_canvas_frame(node) || matches!(style.as_str(), "list" | "vertical"))
                     .then_some(style.as_str()),
                 caption,
                 width,

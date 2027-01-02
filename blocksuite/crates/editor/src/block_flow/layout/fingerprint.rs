@@ -288,8 +288,11 @@ impl FlowPass<'_> {
                     && !source_id.is_empty()
                     && super::has_audio_playback_host()
                     && doc::is_audio_attachment(name, mime_type);
-                style_bits | (u8::from(audio_host) << 2)
+                style_bits
+                    | (u8::from(audio_host) << 2)
+                    | (u8::from(self.has_canvas_frame(node)) << 3)
             }
+            BlockContent::EmbedLinkedDoc { .. } => u8::from(self.has_canvas_frame(node)),
             BlockContent::Code { .. } => {
                 let ln = match node.props.get("prop:lineNumber").and_then(|v| v.as_bool()) {
                     None => 0,
@@ -3099,6 +3102,194 @@ mod tests {
                             fp_without_host, fp_with_host,
                             "{label}: attachment fingerprint must ignore audio host"
                         );
+                    }
+                }
+            })
+            .expect("update");
+        });
+    }
+
+    #[test]
+    fn canvas_frame_xywh_changes_attachment_and_embed_linked_doc_fingerprints() {
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).expect("fonts");
+        });
+        let win = app.update(|cx| {
+            cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .expect("window")
+        });
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let titles = BTreeMap::from([("target-doc".to_string(), "Target".to_string())]);
+                let images = HashMap::new();
+                let mut att_plain = make_node(
+                    "att-1",
+                    "affine:attachment",
+                    BlockContent::Attachment {
+                        name: "report.pdf".into(),
+                        size: 2048,
+                        mime_type: "application/pdf".into(),
+                        source_id: String::new(),
+                        caption: String::new(),
+                        embed: false,
+                    },
+                );
+                att_plain
+                    .props
+                    .insert("prop:style".into(), serde_json::json!("cube"));
+
+                let linked_plain = make_node(
+                    "embed-1",
+                    "affine:embed-linked-doc",
+                    BlockContent::EmbedLinkedDoc {
+                        page_id: "target-doc".into(),
+                        style: "cube".into(),
+                        caption: String::new(),
+                    },
+                );
+
+                let cases: [(&str, BlockNode, Option<&str>, bool, bool); 6] = [
+                    (
+                        "attachment_valid_xywh",
+                        att_plain.clone(),
+                        Some("[0,0,170,170]"),
+                        false,
+                        true,
+                    ),
+                    (
+                        "attachment_zero_xywh",
+                        att_plain.clone(),
+                        Some("[0,0,0,170]"),
+                        false,
+                        false,
+                    ),
+                    (
+                        "attachment_with_typography",
+                        att_plain.clone(),
+                        Some("[0,0,170,170]"),
+                        true,
+                        false,
+                    ),
+                    (
+                        "linked_doc_valid_xywh",
+                        linked_plain.clone(),
+                        Some("[0,0,170,170]"),
+                        false,
+                        true,
+                    ),
+                    (
+                        "linked_doc_zero_xywh",
+                        linked_plain.clone(),
+                        Some("[0,0,0,170]"),
+                        false,
+                        false,
+                    ),
+                    (
+                        "linked_doc_with_typography",
+                        linked_plain.clone(),
+                        Some("[0,0,170,170]"),
+                        true,
+                        false,
+                    ),
+                ];
+
+                let wrap_page = |block: BlockNode| PageSnapshot {
+                    doc_id: "doc:canvas-frame-fp".into(),
+                    root: Some(BlockNode {
+                        id: "root".into(),
+                        flavour: "affine:page".into(),
+                        version: None,
+                        content: BlockContent::Page {
+                            title: RichText::default(),
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![BlockNode {
+                            id: "note".into(),
+                            flavour: "affine:note".into(),
+                            version: None,
+                            content: BlockContent::Note {
+                                display_mode: NoteDisplayMode::Both,
+                                xywh: String::new(),
+                                background: serde_json::Value::Null,
+                                hidden: false,
+                            },
+                            props: BTreeMap::new(),
+                            children: vec![block],
+                        }],
+                    }),
+                    detached: Vec::new(),
+                    surface_ref_registration: Default::default(),
+                    lookup: Default::default(),
+                };
+
+                for (label, base_node, xywh, with_typography, expect_change) in cases {
+                    let mut framed_node = base_node.clone();
+                    if let Some(raw) = xywh {
+                        framed_node
+                            .props
+                            .insert("prop:xywh".into(), serde_json::json!(raw));
+                    }
+                    let typography =
+                        with_typography.then(crate::block_flow::EditorTypography::default);
+                    let snap_base = wrap_page(base_node.clone());
+                    let snap_framed = wrap_page(framed_node.clone());
+                    let make_input = |snapshot| FlowInput {
+                        typography: typography.clone(),
+                        snapshot,
+                        width: 600.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 1,
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+
+                    let mut flow = BlockFlow::new();
+                    let fp_base = flow.with_pass(
+                        &make_input(&snap_base),
+                        window,
+                        None,
+                        (0, BTreeSet::new()),
+                        None,
+                        |p, _| p.node_fingerprint_hash(&base_node, 600.0, 0, TextAlign::Left),
+                    );
+                    let fp_framed = flow.with_pass(
+                        &make_input(&snap_framed),
+                        window,
+                        None,
+                        (0, BTreeSet::new()),
+                        None,
+                        |p, _| p.node_fingerprint_hash(&framed_node, 600.0, 0, TextAlign::Left),
+                    );
+                    if expect_change {
+                        assert_ne!(fp_base, fp_framed, "{label}: fingerprint must change");
+                        let mut cached_flow = BlockFlow::new();
+                        let first = cached_flow.layout(&make_input(&snap_base), window);
+                        let second = cached_flow.layout(&make_input(&snap_framed), window);
+                        let cold = BlockFlow::new().layout(&make_input(&snap_framed), window);
+                        let id = base_node.id.as_str();
+                        assert_ne!(
+                            first.block(id).unwrap().body.height,
+                            second.block(id).unwrap().body.height,
+                            "{label}: cached layout must not reuse stale non-frame body"
+                        );
+                        assert_eq!(
+                            second.block(id).unwrap().body.height,
+                            cold.block(id).unwrap().body.height,
+                            "{label}: updated layout must match cold pass"
+                        );
+                    } else {
+                        assert_eq!(fp_base, fp_framed, "{label}: fingerprint must stay equal");
                     }
                 }
             })

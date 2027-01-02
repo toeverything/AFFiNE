@@ -35,6 +35,18 @@ fn le32(b: &[u8], at: usize) -> Option<u32> {
 const MAX_CHUNKS: usize = 1024;
 const MAX_MARKERS: usize = 1024;
 const MAX_IFD_ENTRIES: usize = 256;
+const MAX_PNG_EXIF_CRC_BYTES: usize = 64 * 1024;
+
+fn png_chunk_crc(kind: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in kind.iter().chain(data) {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
 
 /// Result of reading the image container within the probe's scan budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +135,8 @@ fn png(b: &[u8]) -> Result<Dimensions, ProbeError> {
     let height = be32(ihdr, 12)
         .filter(|&height| height != 0)
         .ok_or(Invalid)?;
-    let (mut at, mut orientation, mut remaining_ifd) = (33, None, MAX_IFD_ENTRIES);
+    let (mut at, mut orientation, mut seen_exif, mut remaining_ifd, mut remaining_crc) =
+        (33, None, false, MAX_IFD_ENTRIES, MAX_PNG_EXIF_CRC_BYTES);
     for _ in 1..MAX_CHUNKS {
         let header = bytes_at::<8>(b, at).ok_or(Invalid)?;
         let len = be32(&header, 0).ok_or(Invalid)? as usize;
@@ -134,7 +147,14 @@ fn png(b: &[u8]) -> Result<Dimensions, ProbeError> {
             .filter(|&next| next <= b.len())
             .ok_or(Invalid)?;
         match &header[4..] {
-            b"eXIf" => orientation = tiff_orientation(&b[start..end], &mut remaining_ifd)?,
+            b"eXIf" if !seen_exif => {
+                remaining_crc = remaining_crc.checked_sub(len).ok_or(OverBudget)?;
+                let expected_crc = be32(b, end).ok_or(Invalid)?;
+                if png_chunk_crc(b"eXIf", &b[start..end]) == expected_crc {
+                    seen_exif = true;
+                    orientation = tiff_orientation(&b[start..end], &mut remaining_ifd)?;
+                }
+            }
             b"IDAT" => return Ok((width, height, orientation)),
             b"IHDR" | b"IEND" => return Err(Invalid),
             _ => {}
@@ -168,6 +188,8 @@ fn jpeg(b: &[u8]) -> Result<Dimensions, ProbeError> {
         let segment = b.get(start..end).ok_or(Invalid)?;
         match marker {
             0xE1 => {
+                // `zune-jpeg` keeps the last APP1 Exif segment, so later segments replace earlier
+                // orientation state even when the later segment omits tag 0x0112.
                 if let Some(tiff) = segment.strip_prefix(b"Exif\0\0") {
                     orientation = tiff_orientation(tiff, &mut remaining_ifd)?;
                 }
@@ -213,7 +235,8 @@ fn webp(b: &[u8]) -> Result<Dimensions, ProbeError> {
         .checked_add(8)
         .ok_or(Invalid)?;
     let b = b.get(..end).filter(|b| b.len() > 12).ok_or(Invalid)?;
-    let (mut at, mut size, mut orientation, mut remaining_ifd) = (12, None, None, MAX_IFD_ENTRIES);
+    let (mut at, mut size, mut has_vp8x, mut orientation, mut seen_exif, mut remaining_ifd) =
+        (12, None, false, None, false, MAX_IFD_ENTRIES);
     for _ in 0..MAX_CHUNKS {
         if at == b.len() {
             break;
@@ -229,11 +252,13 @@ fn webp(b: &[u8]) -> Result<Dimensions, ProbeError> {
             .filter(|&next| next <= b.len())
             .ok_or(Invalid)?;
         if at == 12 {
+            has_vp8x = kind == b"VP8X";
             size = webp_size(kind, data).filter(|&(w, h)| w != 0 && h != 0);
             if size.is_none() {
                 return Err(Invalid);
             }
-        } else if kind == b"EXIF" {
+        } else if has_vp8x && kind == b"EXIF" && !seen_exif {
+            seen_exif = true;
             let tiff = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
             orientation = tiff_orientation(tiff, &mut remaining_ifd)?;
         }
@@ -443,17 +468,10 @@ mod tests {
 
     /// PNG chunk with its CRC, so the decoder takes it.
     fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-        let mut crc = !0u32;
-        for byte in kind.iter().chain(data) {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
-            }
-        }
         let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
         chunk.extend(kind);
         chunk.extend(data);
-        chunk.extend((!crc).to_be_bytes());
+        chunk.extend(png_chunk_crc(kind, data).to_be_bytes());
         chunk
     }
 
@@ -600,5 +618,181 @@ mod tests {
             }
             assert!(crate::block_flow::decode_image(&bytes).is_some(), "{case}");
         }
+    }
+
+    #[test]
+    fn later_exif_segment_matches_decode_image_orientation() {
+        fn tiff_without_orientation(big: bool) -> Vec<u8> {
+            let (u16b, u32b): (fn(u16) -> [u8; 2], fn(u32) -> [u8; 4]) = if big {
+                (u16::to_be_bytes, u32::to_be_bytes)
+            } else {
+                (u16::to_le_bytes, u32::to_le_bytes)
+            };
+            let mut t = if big {
+                b"MM\0*".to_vec()
+            } else {
+                b"II*\0".to_vec()
+            };
+            t.extend(u32b(8));
+            t.extend(u16b(1));
+            t.extend(u16b(0x0100));
+            t.extend(u16b(3));
+            t.extend(u32b(1));
+            t.extend(u16b(7));
+            t.extend([0, 0]);
+            t.extend(u32b(0));
+            t
+        }
+
+        let with_two_exifs = |format: ImageFormat, first: &[u8], second: &[u8]| match format {
+            ImageFormat::Jpeg => {
+                let bytes = encoded(format);
+                [
+                    &bytes[..2],
+                    &jpeg_exif_segment(first),
+                    &jpeg_exif_segment(second),
+                    &bytes[2..],
+                ]
+                .concat()
+            }
+            ImageFormat::Png => {
+                let bytes = encoded(format);
+                [
+                    &bytes[..33],
+                    &png_chunk(b"eXIf", first),
+                    &png_chunk(b"eXIf", second),
+                    &bytes[33..],
+                ]
+                .concat()
+            }
+            ImageFormat::WebP => {
+                let bytes = encoded(format);
+                let extended = b"VP8X\x0A\0\0\0\x08\0\0\0\x04\0\0\x02\0\0";
+                let wrap = |payload: &[u8]| {
+                    let mut chunk = b"EXIF".to_vec();
+                    chunk.extend((payload.len() as u32).to_le_bytes());
+                    chunk.extend(payload);
+                    if payload.len() % 2 == 1 {
+                        chunk.push(0);
+                    }
+                    chunk
+                };
+                webp_riff(&[&extended[..], &bytes[12..], &wrap(first), &wrap(second)].concat())
+            }
+            _ => unreachable!(),
+        };
+
+        let rot6 = tiff(false, 6);
+        let rot1 = tiff(true, 1);
+        let no_orient = tiff_without_orientation(false);
+        // (label, first EXIF, second EXIF, expected JPEG size, expected PNG/WebP size).
+        let cases: [(&str, &[u8], &[u8], (u32, u32), (u32, u32)); 3] = [
+            (
+                "second_lacks_orientation",
+                &rot6,
+                &no_orient,
+                (5, 3),
+                (3, 5),
+            ),
+            ("second_sets_orientation_1", &rot6, &rot1, (5, 3), (3, 5)),
+            ("first_lacks_orientation", &no_orient, &rot6, (3, 5), (5, 3)),
+        ];
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            for (label, first, second, want_jpeg, want_first_exif) in cases {
+                let want = if format == ImageFormat::Jpeg {
+                    want_jpeg
+                } else {
+                    want_first_exif
+                };
+                let bytes = with_two_exifs(format, first, second);
+                let header = probe_image_header(&bytes)
+                    .unwrap_or_else(|| panic!("{format:?} {label}: expected header"));
+                let decoded = crate::block_flow::decode_image(&bytes)
+                    .unwrap_or_else(|| panic!("{format:?} {label}: expected decoded image"))
+                    .size(0);
+                let decoded_size = (decoded.width.0 as u32, decoded.height.0 as u32);
+                assert_eq!(
+                    (header.width, header.height),
+                    decoded_size,
+                    "{format:?} {label}: header must match decode_image"
+                );
+                assert_eq!((header.width, header.height), want, "{format:?} {label}");
+            }
+        }
+
+        // A PNG whose first eXIf chunk has a bad CRC skips it without blocking the second chunk.
+        let png_base = encoded(ImageFormat::Png);
+        for (label, first, second, want) in [
+            ("png_bad_crc_rot6_then_rot1", &rot6, &rot1, (5, 3)),
+            ("png_bad_crc_rot1_then_rot6", &rot1, &rot6, (3, 5)),
+        ] {
+            let mut bad_first = png_chunk(b"eXIf", first);
+            *bad_first.last_mut().unwrap() ^= 1;
+            let bytes = [
+                &png_base[..33],
+                &bad_first,
+                &png_chunk(b"eXIf", second),
+                &png_base[33..],
+            ]
+            .concat();
+            let header =
+                probe_image_header(&bytes).unwrap_or_else(|| panic!("{label}: expected header"));
+            let decoded = crate::block_flow::decode_image(&bytes)
+                .unwrap_or_else(|| panic!("{label}: expected decoded image"))
+                .size(0);
+            let decoded_size = (decoded.width.0 as u32, decoded.height.0 as u32);
+            assert_eq!(
+                (header.width, header.height),
+                decoded_size,
+                "{label}: header must match decode_image"
+            );
+            assert_eq!((header.width, header.height), want, "{label}");
+        }
+
+        // A PNG eXIf chunk over the CRC byte budget defers size via OverBudget.
+        let mut big_exif = rot6.clone();
+        big_exif.resize(MAX_PNG_EXIF_CRC_BYTES + 1, 0);
+        let big_png = [
+            &png_base[..33],
+            &png_chunk(b"eXIf", &big_exif),
+            &png_base[33..],
+        ]
+        .concat();
+        assert_eq!(
+            probe_image_header_status(&big_png),
+            ImageHeaderProbe::OverBudget("image/png")
+        );
+        assert!(crate::block_flow::decode_image(&big_png).is_some());
+
+        // A simple VP8L WebP without VP8X checks chunk bounds but ignores trailing EXIF chunks.
+        let webp_base = encoded(ImageFormat::WebP);
+        let wrap_webp_exif = |payload: &[u8]| {
+            let mut chunk = b"EXIF".to_vec();
+            chunk.extend((payload.len() as u32).to_le_bytes());
+            chunk.extend(payload);
+            if payload.len() % 2 == 1 {
+                chunk.push(0);
+            }
+            chunk
+        };
+        let simple_webp = webp_riff(
+            &[
+                &webp_base[12..],
+                &wrap_webp_exif(&rot6),
+                &wrap_webp_exif(&rot1),
+            ]
+            .concat(),
+        );
+        let header = probe_image_header(&simple_webp).expect("simple VP8L header");
+        let decoded = crate::block_flow::decode_image(&simple_webp)
+            .expect("simple VP8L decode_image")
+            .size(0);
+        let decoded_size = (decoded.width.0 as u32, decoded.height.0 as u32);
+        assert_eq!(
+            (header.width, header.height),
+            decoded_size,
+            "simple_vp8l_webp: header must match decode_image"
+        );
+        assert_eq!((header.width, header.height), (5, 3), "simple_vp8l_webp");
     }
 }

@@ -44,12 +44,14 @@ mod text_tests;
 pub(super) fn parse_xywh_rect(raw: &str) -> Option<(f32, f32, f32, f32)> {
     let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
     let mut parts = trimmed.split(',').map(|s| s.trim().parse::<f32>().ok());
-    Some((
-        parts.next()??,
-        parts.next()??,
-        parts.next()??,
-        parts.next()??,
-    ))
+    let x = parts.next()??;
+    let y = parts.next()??;
+    let w = parts.next()??;
+    let h = parts.next()??;
+    if parts.next().is_some() || ![x, y, w, h].into_iter().all(f32::is_finite) {
+        return None;
+    }
+    Some((x, y, w, h))
 }
 
 /// Title of a referenced surface element: its own text, or the label of its kind.

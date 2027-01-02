@@ -135,13 +135,21 @@ impl PreviewLayers<'_> {
 }
 
 fn aspect_card_height(width: f32, target_w: f32, target_h: f32) -> f32 {
-    if target_w > 1.0 && target_h > 1.0 {
-        (width * (target_h / target_w))
+    if width.is_finite()
+        && width > 0.0
+        && target_w.is_finite()
+        && target_h.is_finite()
+        && target_w > 1.0
+        && target_h > 1.0
+    {
+        let h = (f64::from(width) * (f64::from(target_h) / f64::from(target_w)))
             .round()
-            .clamp(MIN_CARD_HEIGHT, MAX_CARD_HEIGHT)
-    } else {
-        FALLBACK_CARD_HEIGHT
+            .clamp(f64::from(MIN_CARD_HEIGHT), f64::from(MAX_CARD_HEIGHT)) as f32;
+        if h.is_finite() {
+            return h;
+        }
     }
+    FALLBACK_CARD_HEIGHT
 }
 
 /// Fit `(target_w, target_h)` inside `viewport` with symmetric inset `pad` (0 for Frame,
@@ -150,12 +158,27 @@ fn fit_viewport_bound(
     viewport: FlowRect,
     (tx, ty, tw, th): (f32, f32, f32, f32),
     pad: f32,
-) -> (FlowRect, f32, (f32, f32)) {
-    let pad_x = pad.min(viewport.w * 0.25);
-    let pad_y = pad.min(viewport.h * 0.25);
+) -> Option<(FlowRect, f32, (f32, f32))> {
+    if ![
+        viewport.x, viewport.y, viewport.w, viewport.h, tx, ty, tw, th, pad,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
+        || viewport.w <= 0.0
+        || viewport.h <= 0.0
+        || tw <= 0.0
+        || th <= 0.0
+    {
+        return None;
+    }
+    let pad_x = pad.max(0.0).min(viewport.w * 0.25);
+    let pad_y = pad.max(0.0).min(viewport.h * 0.25);
     let avail_w = (viewport.w - 2.0 * pad_x).max(1.0);
     let avail_h = (viewport.h - 2.0 * pad_y).max(1.0);
     let scale = (avail_w / tw).min(avail_h / th);
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
     let draw_w = tw * scale;
     let draw_h = th * scale;
     let ox = viewport.x + (viewport.w - draw_w) * 0.5;
@@ -164,7 +187,31 @@ fn fit_viewport_bound(
         tx - (ox - viewport.x) / scale,
         ty - (oy - viewport.y) / scale,
     );
-    (FlowRect::new(ox, oy, draw_w, draw_h), scale, world_origin)
+    if ![
+        draw_w,
+        draw_h,
+        ox,
+        oy,
+        world_origin.0,
+        world_origin.1,
+        world_origin.0 * scale,
+        world_origin.1 * scale,
+    ]
+    .into_iter()
+    .all(f32::is_finite)
+    {
+        return None;
+    }
+    Some((FlowRect::new(ox, oy, draw_w, draw_h), scale, world_origin))
+}
+
+fn note_card_inner_size(nw: f32, nh: f32, scale: f32) -> Option<(f32, f32)> {
+    if ![nw, nh, scale].into_iter().all(f32::is_finite) || nw <= 0.0 || nh <= 0.0 || scale <= 0.0 {
+        return None;
+    }
+    let inner_w = (nw / scale - 2.0 * NOTE_CARD_PADDING).max(60.0);
+    let inner_h = nh / scale - 2.0 * NOTE_CARD_PADDING;
+    (inner_w.is_finite() && inner_h.is_finite()).then_some((inner_w, inner_h))
 }
 
 impl FlowPass<'_> {
@@ -282,11 +329,15 @@ impl FlowPass<'_> {
             Some(root),
             Some((owner_entry, excluded_spatial_idx, bounds_entry)),
         ) = (frame_xywh, owner_root, cached.as_ref())
+            && fx.is_finite()
+            && fy.is_finite()
+            && fw.is_finite()
+            && fh.is_finite()
             && fw > 1.0
             && fh > 1.0
+            && let Some((frame_draw_rect, scale, world_origin)) =
+                fit_viewport_bound(viewport_rect, (fx, fy, fw, fh), 0.0)
         {
-            let (frame_draw_rect, scale, world_origin) =
-                fit_viewport_bound(viewport_rect, (fx, fy, fw, fh), 0.0);
             prims.push(Prim::DotGrid {
                 rect: viewport_rect,
                 background: self.palette.background,
@@ -358,15 +409,19 @@ impl FlowPass<'_> {
                 Some(root),
                 Some((owner_entry, excluded_spatial_idx, bounds_entry)),
             ) = (surface_target.as_ref(), owner_root, cached.as_ref())
+            && gx.is_finite()
+            && gy.is_finite()
+            && gw.is_finite()
+            && gh.is_finite()
             && *gw > 1.0
             && *gh > 1.0
             && !rel_indices.is_empty()
             && let Some(surf_meta) = owner_entry.surfaces.get(*surf_idx)
             && let Some(surf_node) = node_at_path(root, &surf_meta.path)
             && let BlockContent::Surface { elements, .. } = &surf_node.content
+            && let Some((_, scale, world_origin)) =
+                fit_viewport_bound(viewport_rect, (*gx, *gy, *gw, *gh), NON_FRAME_PAD)
         {
-            let (_, scale, world_origin) =
-                fit_viewport_bound(viewport_rect, (*gx, *gy, *gw, *gh), NON_FRAME_PAD);
             prims.push(Prim::DotGrid {
                 rect: viewport_rect,
                 background: self.palette.background,
@@ -529,8 +584,13 @@ impl FlowPass<'_> {
                 }))
             } else if let BlockContent::Note { background, .. } = &spatial.content {
                 let [nx, ny, nw, nh] = bounds.xywh.map(|v| v as f32);
+                if ![nx, ny, nw, nh].into_iter().all(f32::is_finite) || nw <= 0.0 || nh <= 0.0 {
+                    continue;
+                }
                 let scale = note_scale(spatial);
-                let inner_w = (nw / scale - 2.0 * NOTE_CARD_PADDING).max(60.0);
+                let Some((inner_w, _)) = note_card_inner_size(nw, nh, scale) else {
+                    continue;
+                };
                 let cache_key = (
                     owner_snapshot.doc_id.clone(),
                     spatial.id.clone(),
@@ -555,9 +615,21 @@ impl FlowPass<'_> {
                 let actual_h = if note_collapse(spatial) {
                     note_collapsed_height(spatial)
                         .map(|h| h as f32)
+                        .filter(|h| {
+                            h.is_finite()
+                                && *h > 0.0
+                                && (*h / scale - 2.0 * NOTE_CARD_PADDING).is_finite()
+                        })
                         .unwrap_or(nh)
                 } else {
-                    nh.max((layout.height + 2.0 * NOTE_CARD_PADDING) * scale)
+                    let expanded = (layout.height + 2.0 * NOTE_CARD_PADDING) * scale;
+                    if expanded.is_finite()
+                        && (expanded / scale - 2.0 * NOTE_CARD_PADDING).is_finite()
+                    {
+                        nh.max(expanded)
+                    } else {
+                        nh
+                    }
                 };
                 let fill = resolve_edgeless_color(background, self.input.theme)
                     .filter(|c| !c.is_transparent())
@@ -595,5 +667,134 @@ mod tests {
         assert_eq!(aspect_card_height(752.0, 2.0, 100_000.0), MAX_CARD_HEIGHT);
         // Very wide strip clamps at `MIN_CARD_HEIGHT`.
         assert_eq!(aspect_card_height(752.0, 10_000.0, 10.0), MIN_CARD_HEIGHT);
+    }
+
+    #[test]
+    fn surface_ref_geometry_guards_non_finite_values() {
+        let height_cases: [(&str, f32, f32, f32, f32); 8] = [
+            (
+                "inf_target_both",
+                752.0,
+                f32::INFINITY,
+                f32::INFINITY,
+                FALLBACK_CARD_HEIGHT,
+            ),
+            (
+                "inf_target_w",
+                752.0,
+                f32::INFINITY,
+                200.0,
+                FALLBACK_CARD_HEIGHT,
+            ),
+            (
+                "inf_target_h",
+                752.0,
+                200.0,
+                f32::INFINITY,
+                FALLBACK_CARD_HEIGHT,
+            ),
+            ("nan_target_w", 752.0, f32::NAN, 200.0, FALLBACK_CARD_HEIGHT),
+            ("nan_width", f32::NAN, 1000.0, 757.0, FALLBACK_CARD_HEIGHT),
+            (
+                "inf_width",
+                f32::INFINITY,
+                1000.0,
+                757.0,
+                FALLBACK_CARD_HEIGHT,
+            ),
+            ("neg_width", -100.0, 1000.0, 757.0, FALLBACK_CARD_HEIGHT),
+            ("max_finite_target_h", 752.0, 2.0, f32::MAX, MAX_CARD_HEIGHT),
+        ];
+        for (label, width, tw, th, want) in height_cases {
+            let got = aspect_card_height(width, tw, th);
+            assert!(got.is_finite(), "{label}: non-finite height {got}");
+            assert_eq!(got, want, "{label}");
+        }
+
+        let vp = FlowRect::new(1.0, 1.0, 448.0, 250.0);
+        let fit_reject_cases: [(&str, FlowRect, (f32, f32, f32, f32), f32); 11] = [
+            ("nan_tx", vp, (f32::NAN, 0.0, 100.0, 100.0), 0.0),
+            ("inf_tw", vp, (0.0, 0.0, f32::INFINITY, 100.0), 0.0),
+            ("inf_th", vp, (0.0, 0.0, 100.0, f32::INFINITY), 0.0),
+            ("zero_tw", vp, (0.0, 0.0, 0.0, 100.0), 0.0),
+            ("neg_th", vp, (0.0, 0.0, 100.0, -5.0), 0.0),
+            ("nan_pad", vp, (0.0, 0.0, 100.0, 100.0), f32::NAN),
+            (
+                "nan_vp",
+                FlowRect::new(0.0, 0.0, f32::NAN, 200.0),
+                (0.0, 0.0, 100.0, 100.0),
+                0.0,
+            ),
+            (
+                "scale_overflow",
+                FlowRect::new(0.0, 0.0, 1e20, 1e20),
+                (0.0, 0.0, 1e-30, 1e-30),
+                0.0,
+            ),
+            (
+                "world_origin_y_overflow",
+                FlowRect::new(0.0, 0.0, 100.0, 1000.0),
+                (0.0, 0.0, f32::MAX, 10.0),
+                0.0,
+            ),
+            (
+                "world_origin_times_scale_overflow",
+                FlowRect::new(0.0, 0.0, 100.0, 100.0),
+                (1e30, 0.0, 1e-10, 1e-10),
+                0.0,
+            ),
+            (
+                "huge_origin_overflow",
+                vp,
+                (-f32::MAX, 0.0, f32::MAX * 0.5, 1.0),
+                20.0,
+            ),
+        ];
+        for (label, viewport, target, pad) in fit_reject_cases {
+            assert!(
+                fit_viewport_bound(viewport, target, pad).is_none(),
+                "{label}: expected None for malformed geometry"
+            );
+        }
+
+        let note_inner_reject_cases: [(&str, f32, f32, f32); 5] = [
+            ("inner_h_overflow", 300.0, 1e38, 0.1),
+            ("inner_w_overflow", 1e38, 200.0, 0.1),
+            ("zero_scale", 300.0, 200.0, 0.0),
+            ("nan_scale", 300.0, 200.0, f32::NAN),
+            ("inf_height", 300.0, f32::INFINITY, 1.0),
+        ];
+        for (label, nw, nh, scale) in note_inner_reject_cases {
+            assert!(
+                note_card_inner_size(nw, nh, scale).is_none(),
+                "{label}: expected None for overflowing note card"
+            );
+        }
+        assert!(note_card_inner_size(300.0, 200.0, 1.0).is_some());
+
+        let (draw_rect, scale, origin) =
+            fit_viewport_bound(vp, (10.0, 20.0, 400.0, 200.0), 0.0).expect("valid fit");
+        assert!(
+            [
+                draw_rect.x,
+                draw_rect.y,
+                draw_rect.w,
+                draw_rect.h,
+                scale,
+                origin.0,
+                origin.1
+            ]
+            .into_iter()
+            .all(f32::is_finite)
+        );
+        assert!(scale > 0.0);
+
+        for raw in ["[inf,0,inf,inf]", "[NaN,0,200,100]", "[0,-inf,100,100]"] {
+            assert!(parse_xywh_rect(raw).is_none(), "expected None for {raw}");
+        }
+        assert_eq!(
+            parse_xywh_rect("[10, 20, 300, 150]"),
+            Some((10.0, 20.0, 300.0, 150.0))
+        );
     }
 }

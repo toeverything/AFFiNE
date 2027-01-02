@@ -379,22 +379,208 @@ impl FlowPass<'_> {
 
 /// Box of an image block, in whole pixels: the document size first, then the document width with
 /// the natural aspect ratio, then the natural size, else 480 × 270. A box wider than `width`
-/// narrows to it and keeps its ratio.
+/// narrows to it and keeps its ratio. Non-finite, non-positive, or overflowing dimensions fall
+/// back safely to finite positive pixel sizes.
 fn image_box_size(
     doc_width: Option<f64>,
     doc_height: Option<f64>,
     natural: Option<(u32, u32)>,
     width: f32,
 ) -> (f32, f32) {
-    let (mut w, mut h) = match (doc_width, doc_height, natural) {
-        (Some(w), Some(h), _) => (w as f32, h as f32),
-        (Some(w), None, Some((nw, nh))) => (w as f32, w as f32 * nh as f32 / nw as f32),
-        (_, _, Some((nw, nh))) => (nw as f32, nh as f32),
-        _ => (480.0, 270.0),
+    const DEFAULT_SIZE: (f64, f64) = (480.0, 270.0);
+    let doc_w = doc_width.filter(|v| v.is_finite() && *v > 0.0);
+    let doc_h = doc_height.filter(|v| v.is_finite() && *v > 0.0);
+    let natural = natural.filter(|&(nw, nh)| nw > 0 && nh > 0);
+    let clamp_width = (width.is_finite() && width >= 0.0).then_some(f64::from(width));
+
+    let fit = |(mut w, mut h): (f64, f64)| -> Option<(f32, f32)> {
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        if let Some(max_w) = clamp_width
+            && w > max_w
+        {
+            h *= max_w / w;
+            w = max_w;
+        }
+        let (wf, hf) = (w as f32, h as f32);
+        if !wf.is_finite() || !hf.is_finite() {
+            return None;
+        }
+        Some((wf.round().max(1.0), hf.round().max(1.0)))
     };
-    if w > width && w > 0.0 {
-        h *= width / w;
-        w = width;
+
+    let raw = match (doc_w, doc_h, natural) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((nw, nh))) => (w, w * (f64::from(nh) / f64::from(nw))),
+        (_, _, Some((nw, nh))) => (f64::from(nw), f64::from(nh)),
+        _ => DEFAULT_SIZE,
+    };
+    fit(raw)
+        .or_else(|| natural.and_then(|(nw, nh)| fit((f64::from(nw), f64::from(nh)))))
+        .or_else(|| fit(DEFAULT_SIZE))
+        .unwrap_or((1.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_box_size;
+
+    #[test]
+    fn image_box_size_guards_non_finite_non_positive_and_overflow_inputs() {
+        let cases: [(
+            &str,
+            Option<f64>,
+            Option<f64>,
+            Option<(u32, u32)>,
+            f32,
+            (f32, f32),
+        ); 18] = [
+            (
+                "doc_both_normal",
+                Some(300.0),
+                Some(120.0),
+                Some((640, 400)),
+                450.0,
+                (300.0, 120.0),
+            ),
+            (
+                "doc_w_with_natural",
+                Some(300.0),
+                None,
+                Some((640, 400)),
+                450.0,
+                (300.0, 188.0),
+            ),
+            (
+                "natural_clamped",
+                None,
+                None,
+                Some((1600, 900)),
+                450.0,
+                (450.0, 253.0),
+            ),
+            ("default_clamped", None, None, None, 450.0, (450.0, 253.0)),
+            (
+                "doc_w_nan",
+                Some(f64::NAN),
+                Some(100.0),
+                Some((640, 400)),
+                450.0,
+                (450.0, 281.0),
+            ),
+            (
+                "doc_h_inf",
+                Some(200.0),
+                Some(f64::INFINITY),
+                Some((640, 400)),
+                450.0,
+                (200.0, 125.0),
+            ),
+            (
+                "doc_both_inf",
+                Some(f64::INFINITY),
+                Some(f64::INFINITY),
+                None,
+                450.0,
+                (450.0, 253.0),
+            ),
+            (
+                "doc_neg_inf",
+                Some(f64::NEG_INFINITY),
+                Some(100.0),
+                None,
+                450.0,
+                (450.0, 253.0),
+            ),
+            (
+                "doc_zero_and_neg",
+                Some(0.0),
+                Some(-10.0),
+                None,
+                450.0,
+                (450.0, 253.0),
+            ),
+            (
+                "doc_h_f32_overflow",
+                Some(10.0),
+                Some(1e308),
+                None,
+                450.0,
+                (450.0, 253.0),
+            ),
+            (
+                "doc_both_huge_ratio_one",
+                Some(1e308),
+                Some(1e308),
+                None,
+                450.0,
+                (450.0, 450.0),
+            ),
+            (
+                "doc_w_huge_aspect_f32_overflow",
+                Some(1e38),
+                None,
+                Some((1, 1000)),
+                450.0,
+                (450.0, 450_000.0),
+            ),
+            (
+                "doc_w_max_aspect_f64_overflow",
+                Some(1e308),
+                None,
+                Some((1, u32::MAX)),
+                450.0,
+                (1.0, u32::MAX as f32),
+            ),
+            (
+                "natural_zero_width",
+                Some(200.0),
+                None,
+                Some((0, 400)),
+                450.0,
+                (450.0, 253.0),
+            ),
+            (
+                "natural_zero_height",
+                None,
+                None,
+                Some((400, 0)),
+                450.0,
+                (450.0, 253.0),
+            ),
+            (
+                "container_width_nan",
+                Some(200.0),
+                Some(100.0),
+                None,
+                f32::NAN,
+                (200.0, 100.0),
+            ),
+            (
+                "container_width_inf",
+                Some(1e308),
+                Some(1e308),
+                None,
+                f32::INFINITY,
+                (480.0, 270.0),
+            ),
+            (
+                "container_width_zero",
+                Some(200.0),
+                Some(100.0),
+                None,
+                0.0,
+                (1.0, 1.0),
+            ),
+        ];
+        for (label, doc_w, doc_h, natural, width, want) in cases {
+            let got = image_box_size(doc_w, doc_h, natural, width);
+            assert!(
+                got.0.is_finite() && got.1.is_finite() && got.0 >= 1.0 && got.1 >= 1.0,
+                "{label}: non-finite or non-positive result {got:?}"
+            );
+            assert_eq!(got, want, "{label}");
+        }
     }
-    (w.round().max(1.0), h.round().max(1.0))
 }

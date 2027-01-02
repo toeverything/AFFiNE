@@ -152,7 +152,7 @@ impl BlockFlow {
             .is_some_and(|srs| !srs.is_empty())
     }
 
-    pub(super) fn surface_refs_affected_by_blocks(
+    pub(in crate::block_flow) fn surface_refs_affected_by_blocks(
         &self,
         dirty_block_ids: &BTreeSet<String>,
     ) -> Vec<String> {
