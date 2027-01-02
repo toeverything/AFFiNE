@@ -141,8 +141,9 @@ impl DesktopShellView {
         }
         let (key_scope, key_id) = (scope.clone(), workspace_id.clone());
         let task_id = workspace_id.clone();
-        let started = self.run_settings_task(
+        let started = self.run_settings_task_scoped(
             &scope,
+            super::RemoteErrorScope::Workspace(workspace_id.clone()),
             Box::new(move |cloud, scope| {
                 Box::pin(async move {
                     let services = cloud.settings_services(scope)?;
@@ -159,16 +160,24 @@ impl DesktopShellView {
                     Ok((quota, sharing))
                 })
             }),
-            move |state, result| {
-                let Some(entry) = state.settings.workspace_of(&key_scope, &key_id) else {
-                    return;
-                };
+            move |state, result, _| {
                 let (quota, sharing) = match result {
                     Ok(parts) => parts,
                     Err(error) => (
                         need_quota.then(|| Err(error.clone())),
                         need_sharing.then_some(Err(error)),
                     ),
+                };
+                let forwarded = super::remote_error::most_severe_auth_error(
+                    quota
+                        .as_ref()
+                        .and_then(|res| res.as_ref().err())
+                        .into_iter()
+                        .chain(sharing.as_ref().and_then(|res| res.as_ref().err())),
+                )
+                .cloned();
+                let Some(entry) = state.settings.workspace_of(&key_scope, &key_id) else {
+                    return forwarded;
                 };
                 if let Some(quota) = quota {
                     entry.quota_loading = false;
@@ -190,6 +199,7 @@ impl DesktopShellView {
                         Err(error) => entry.sharing_error = Some(SettingsError::Remote(error)),
                     }
                 }
+                forwarded
             },
             cx,
         );
@@ -235,8 +245,9 @@ impl DesktopShellView {
         };
         let (key_scope, key_id) = (scope.clone(), workspace_id.clone());
         let task_id = workspace_id.clone();
-        let started = self.run_settings_task(
+        let started = self.run_settings_task_scoped(
             &scope,
+            super::RemoteErrorScope::Workspace(workspace_id.clone()),
             Box::new(move |cloud, scope| {
                 Box::pin(async move {
                     cloud
@@ -245,9 +256,10 @@ impl DesktopShellView {
                         .await
                 })
             }),
-            move |state, result| {
+            move |state, result, _| {
+                let forwarded = result.as_ref().err().cloned();
                 let Some(entry) = state.settings.workspace_of(&key_scope, &key_id) else {
-                    return;
+                    return forwarded;
                 };
                 entry.sharing_saving = false;
                 match result {
@@ -260,6 +272,7 @@ impl DesktopShellView {
                         entry.sharing_error = Some(SettingsError::Remote(error));
                     }
                 }
+                forwarded
             },
             cx,
         );

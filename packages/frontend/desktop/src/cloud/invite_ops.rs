@@ -141,16 +141,32 @@ impl DesktopShellView {
             cx.notify();
             return;
         };
+        let auth_origin = self.cloud.auth_origin(&scope);
         cx.spawn(async move |shell, cx| {
             let result = port.preview_invite(&scope, &token).await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.members = Some(port);
+                if let Err(error) = &result {
+                    // Invite previews carry no workspace membership; never forward
+                    // `PermissionRevoked` with `workspace_id: None`.
+                    this.forward_cloud_remote_error(
+                        &scope,
+                        auth_origin,
+                        super::RemoteErrorScope::SessionOnly,
+                        error,
+                        cx,
+                    );
+                }
+                let same_auth = this.cloud.auth_origin(&scope) == auth_origin;
                 let Some(invite) = this.collab.invite.as_mut() else {
                     this.drain_pending_invite_preview(cx);
                     cx.notify();
                     return;
                 };
-                if invite.generation != generation {
+                if invite.generation != generation || !same_auth {
+                    if invite.generation == generation {
+                        invite.loading = false;
+                    }
                     this.drain_pending_invite_preview(cx);
                     cx.notify();
                     return;
@@ -200,6 +216,7 @@ impl DesktopShellView {
         let Some(mut port) = self.collab_runtime.members.take() else {
             return;
         };
+        let auth_origin = self.cloud.auth_origin(&scope);
         if let Some(invite) = self.collab.invite.as_mut() {
             invite.accepting = true;
             invite.error = None;
@@ -220,28 +237,43 @@ impl DesktopShellView {
             };
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.members = Some(port);
-                match &result {
-                    Ok(AcceptInviteOutcome::PendingConfirmation { workspace_id, .. }) => {
-                        this.collab
-                            .invite_confirmations
-                            .insert(key, workspace_id.clone());
-                    }
-                    Ok(_) => {
-                        this.collab.invite_confirmations.remove(&key);
-                    }
-                    Err(
-                        RemoteError::AlreadyMember
-                        | RemoteError::SeatLimitExceeded
-                        | RemoteError::InvalidOrExpiredInvite
-                        | RemoteError::InviteAccountMismatch,
-                    ) => {
-                        this.collab.invite_confirmations.remove(&key);
-                    }
-                    Err(_) => {}
+                if let Err(error) = &result {
+                    // Invite acceptance permission denials must never seal the whole account.
+                    this.forward_cloud_remote_error(
+                        &scope,
+                        auth_origin,
+                        super::RemoteErrorScope::SessionOnly,
+                        error,
+                        cx,
+                    );
                 }
-                let is_current_account =
-                    this.active_scope_for_origin(&scope.origin).as_ref() == Some(&scope);
-                if let Ok(AcceptInviteOutcome::Accepted { workspace_id }) = &result {
+                let same_auth = this.cloud.auth_origin(&scope) == auth_origin;
+                if same_auth {
+                    match &result {
+                        Ok(AcceptInviteOutcome::PendingConfirmation { workspace_id, .. }) => {
+                            this.collab
+                                .invite_confirmations
+                                .insert(key, workspace_id.clone());
+                        }
+                        Ok(_) => {
+                            this.collab.invite_confirmations.remove(&key);
+                        }
+                        Err(
+                            RemoteError::AlreadyMember
+                            | RemoteError::SeatLimitExceeded
+                            | RemoteError::InvalidOrExpiredInvite
+                            | RemoteError::InviteAccountMismatch,
+                        ) => {
+                            this.collab.invite_confirmations.remove(&key);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let is_current_account = same_auth
+                    && this.active_scope_for_origin(&scope.origin).as_ref() == Some(&scope);
+                if is_current_account
+                    && let Ok(AcceptInviteOutcome::Accepted { workspace_id }) = &result
+                {
                     let name = preview
                         .as_ref()
                         .filter(|(id, _)| id == workspace_id)

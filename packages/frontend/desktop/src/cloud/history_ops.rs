@@ -146,6 +146,7 @@ impl DesktopShellView {
         let generation = state.generation;
         state.loading_list = true;
         state.error = None;
+        let auth_origin = self.cloud.auth_origin(&scope);
         cx.notify();
 
         cx.spawn(async move |shell, cx| {
@@ -160,14 +161,24 @@ impl DesktopShellView {
                 .await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.history = Some(port);
+                if let Err(error) = &result {
+                    this.forward_cloud_remote_error(
+                        &scope,
+                        auth_origin,
+                        super::RemoteErrorScope::Workspace(workspace_id.clone()),
+                        error,
+                        cx,
+                    );
+                }
+                let same_auth = this.cloud.auth_origin(&scope) == auth_origin;
                 let Some(state) = this.collab.history.as_mut() else {
                     cx.notify();
                     return;
                 };
-                if state.generation != generation {
+                if state.generation != generation || !same_auth {
+                    state.loading_list = false;
                     if this.collab.pending_history_list {
                         this.collab.pending_history_list = false;
-                        state.loading_list = false;
                         this.fetch_doc_history_page(false, cx);
                         return;
                     }
@@ -255,6 +266,7 @@ impl DesktopShellView {
         let workspace_id = state.workspace_id.clone();
         let doc_id = state.doc_id.clone();
         let generation = state.generation;
+        let auth_origin = self.cloud.auth_origin(&scope);
         cx.notify();
 
         cx.spawn(async move |shell, cx| {
@@ -263,11 +275,22 @@ impl DesktopShellView {
                 .await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.history = Some(port);
+                if let Err(error) = &result {
+                    this.forward_cloud_remote_error(
+                        &scope,
+                        auth_origin,
+                        super::RemoteErrorScope::Workspace(workspace_id.clone()),
+                        error,
+                        cx,
+                    );
+                }
+                let same_auth = this.cloud.auth_origin(&scope) == auth_origin;
                 let Some(state) = this.collab.history.as_mut() else {
                     cx.notify();
                     return;
                 };
-                if state.generation != generation {
+                if state.generation != generation || !same_auth {
+                    state.loading_snapshot = false;
                     if this.collab.pending_history_list {
                         this.collab.pending_history_list = false;
                         state.loading_list = false;
@@ -515,10 +538,20 @@ impl DesktopShellView {
         }
         cx.notify();
 
+        let auth_origin = self.cloud.auth_origin(&scope);
         cx.spawn(async move |shell, cx| {
             let archived = archive_with_dyn_port(prepared, port.as_mut()).await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.history = Some(port);
+                if let Err(error) = &archived {
+                    this.forward_cloud_remote_error(
+                        &scope,
+                        auth_origin,
+                        super::RemoteErrorScope::Workspace(workspace_id.clone()),
+                        error,
+                        cx,
+                    );
+                }
                 this.sync_history_recovery_context();
                 let Some(state) = this.collab.history.as_mut() else {
                     cx.notify();

@@ -182,44 +182,60 @@ pub enum MentionReadResult {
 
 impl MentionRead {
     pub async fn fetch(&self, port: Option<&mut dyn WorkspaceMembersPort>) -> MentionReadResult {
+        self.fetch_with_error(port).await.0
+    }
+
+    /// Run this read and return both the UI state result and any underlying [`RemoteError`].
+    pub async fn fetch_with_error(
+        &self,
+        port: Option<&mut dyn WorkspaceMembersPort>,
+    ) -> (MentionReadResult, Option<crate::remote::RemoteError>) {
         match &self.kind {
-            ReadKind::Capabilities => MentionReadResult::Capabilities(match port {
-                Some(port) => port
+            ReadKind::Capabilities => match port {
+                Some(port) => match port
                     .workspace_capabilities(&self.scope.account, &self.scope.workspace)
                     .await
-                    .ok()
-                    .map(|caps| caps.users_manage),
-                None => None,
-            }),
-            ReadKind::Identity(id) => {
-                let result = match port {
-                    Some(port) => port.public_user_by_id(&self.scope.account, id).await.ok(),
-                    None => None,
-                };
-                MentionReadResult::Identity(result.unwrap_or(PublicUserLookup::Unknown))
-            }
-            ReadKind::Menu { query, skip } => {
-                let result = match port {
-                    Some(port) => port
-                        .list_members(
-                            &self.scope.account,
-                            &self.scope.workspace,
-                            MemberQuery {
-                                skip: *skip,
-                                take: if query.is_empty() {
-                                    2
-                                } else {
-                                    SEARCH_PAGE_SIZE
-                                },
-                                query: (!query.is_empty()).then(|| query.clone()),
+                {
+                    Ok(caps) => (
+                        MentionReadResult::Capabilities(Some(caps.users_manage)),
+                        None,
+                    ),
+                    Err(err) => (MentionReadResult::Capabilities(None), Some(err)),
+                },
+                None => (MentionReadResult::Capabilities(None), None),
+            },
+            ReadKind::Identity(id) => match port {
+                Some(port) => match port.public_user_by_id(&self.scope.account, id).await {
+                    Ok(lookup) => (MentionReadResult::Identity(lookup), None),
+                    Err(err) => (
+                        MentionReadResult::Identity(PublicUserLookup::Unknown),
+                        Some(err),
+                    ),
+                },
+                None => (MentionReadResult::Identity(PublicUserLookup::Unknown), None),
+            },
+            ReadKind::Menu { query, skip } => match port {
+                Some(port) => match port
+                    .list_members(
+                        &self.scope.account,
+                        &self.scope.workspace,
+                        MemberQuery {
+                            skip: *skip,
+                            take: if query.is_empty() {
+                                2
+                            } else {
+                                SEARCH_PAGE_SIZE
                             },
-                        )
-                        .await
-                        .ok(),
-                    None => None,
-                };
-                MentionReadResult::Menu(result)
-            }
+                            query: (!query.is_empty()).then(|| query.clone()),
+                        },
+                    )
+                    .await
+                {
+                    Ok(page) => (MentionReadResult::Menu(Some(page)), None),
+                    Err(err) => (MentionReadResult::Menu(None), Some(err)),
+                },
+                None => (MentionReadResult::Menu(None), None),
+            },
         }
     }
 }
@@ -647,12 +663,26 @@ pub async fn mention_username(
     scope: &MentionScope,
     id: &str,
 ) -> Option<String> {
-    let Ok(PublicUserLookup::Found(user)) = port.public_user_by_id(&scope.account, id).await else {
-        return None;
+    mention_username_result(port, scope, id)
+        .await
+        .ok()
+        .flatten()
+}
+
+pub async fn mention_username_result(
+    port: &mut dyn WorkspaceMembersPort,
+    scope: &MentionScope,
+    id: &str,
+) -> Result<Option<String>, crate::remote::RemoteError> {
+    let PublicUserLookup::Found(user) = port.public_user_by_id(&scope.account, id).await? else {
+        return Ok(None);
     };
-    let name = user.name?.replace(['\r', '\n'], " ");
+    let Some(raw) = user.name else {
+        return Ok(None);
+    };
+    let name = raw.replace(['\r', '\n'], " ");
     let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    Ok((!name.is_empty()).then(|| name.to_owned()))
 }
 
 #[cfg(test)]

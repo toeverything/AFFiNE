@@ -135,6 +135,7 @@ impl DesktopShellView {
         mut port: Box<dyn DocPublicationPort>,
         cx: &mut Context<Self>,
     ) {
+        let auth_origin = self.cloud.auth_origin(&key.scope);
         let facts = &mut self.cloud.doc_facts;
         facts.in_flight_share_overrides = Some(BTreeMap::new());
         facts.shared = Some(FactsRead {
@@ -149,6 +150,15 @@ impl DesktopShellView {
                     return;
                 }
                 this.collab_runtime.doc_facts_publication = Some(port);
+                if let Err(error) = &result {
+                    this.forward_cloud_remote_error(
+                        &key.scope,
+                        auth_origin,
+                        super::RemoteErrorScope::Workspace(key.workspace_id.clone()),
+                        error,
+                        cx,
+                    );
+                }
                 if this.doc_facts_key().as_ref() == Some(&key)
                     && this.cloud.doc_facts.shared.is_some()
                 {
@@ -181,6 +191,7 @@ impl DesktopShellView {
         mut port: Box<dyn WorkspaceMembersPort>,
         cx: &mut Context<Self>,
     ) {
+        let auth_origin = self.cloud.auth_origin(&key.scope);
         let facts = &mut self.cloud.doc_facts;
         facts.members = Some(FactsRead {
             key: key.clone(),
@@ -189,7 +200,7 @@ impl DesktopShellView {
         let generation = facts.ports_generation;
         facts.borrowed_members_port = Some(generation);
         cx.spawn(async move |shell, cx| {
-            let (members, failed) =
+            let (members, error) =
                 list_doc_fact_members(&mut *port, &key.scope, &key.workspace_id, || {
                     matches!(
                         shell.update(cx, |this, _| this.has_member_read(&key)),
@@ -203,6 +214,15 @@ impl DesktopShellView {
                 }
                 this.cloud.doc_facts.borrowed_members_port = None;
                 this.collab_runtime.doc_facts_members = Some(port);
+                if let Some(err) = &error {
+                    this.forward_cloud_remote_error(
+                        &key.scope,
+                        auth_origin,
+                        super::RemoteErrorScope::Workspace(key.workspace_id.clone()),
+                        err,
+                        cx,
+                    );
+                }
                 if this.has_member_read(&key) {
                     let labels = members.into_iter().filter_map(|member| {
                         let label = member_label(member.name.as_deref(), member.email.as_deref())?;
@@ -211,7 +231,7 @@ impl DesktopShellView {
                     this.state
                         .store
                         .set_workspace_member_labels(&key.shell_id, labels);
-                    if failed {
+                    if error.is_some() {
                         this.retry_doc_fact(|facts| &mut facts.members, cx);
                     }
                 }
@@ -349,6 +369,7 @@ impl DesktopShellView {
         let Some(key) = self.doc_facts_key() else {
             return;
         };
+        let auth_origin = self.cloud.auth_origin(&key.scope);
         let facts = &mut self.cloud.doc_facts;
         let Some(read) = facts.filter_members.as_mut() else {
             return;
@@ -394,6 +415,15 @@ impl DesktopShellView {
                 }
                 facts.borrowed_members_port = None;
                 this.collab_runtime.doc_facts_members = Some(port);
+                if let Some(Err(error)) = &result {
+                    this.forward_cloud_remote_error(
+                        &key.scope,
+                        auth_origin,
+                        super::RemoteErrorScope::Workspace(key.workspace_id.clone()),
+                        error,
+                        cx,
+                    );
+                }
                 if this.doc_facts_key().as_ref() == Some(&key)
                     && let Some(read) = &mut this.cloud.doc_facts.filter_members
                     && read.revision == revision

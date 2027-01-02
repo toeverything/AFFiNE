@@ -29,7 +29,7 @@ pub(crate) struct Inbox {
     started: bool,
     loaded: bool,
     has_extra_pages: bool,
-    account_epoch: Option<u64>,
+    account_origin: Option<super::AuthErrorOrigin>,
     marked_all: bool,
     next_request_id: u64,
     in_flight_id: Option<u64>,
@@ -37,7 +37,7 @@ pub(crate) struct Inbox {
     /// read when it settles. A new account or sign-in drops the whole inbox with them.
     pending_reads: Vec<String>,
     pending_target: Option<PendingTarget>,
-    refresh_tick: Option<ui::Task<()>>,
+    pub(super) refresh_tick: Option<ui::Task<()>>,
 }
 
 /// Where an opened notification leads once its workspace is active.
@@ -157,12 +157,10 @@ impl DesktopShellView {
 
     pub(crate) fn sync_notification_inbox(&mut self, cx: &mut Context<Self>) {
         let scope = self.inbox_scope().cloned();
-        let epoch = scope
-            .as_ref()
-            .and_then(|scope| self.cloud.auth_generations.get(scope).copied());
+        let origin = scope.as_ref().map(|scope| self.cloud.auth_origin(scope));
         let inbox = &mut self.cloud.notifications;
         if inbox.session.request().as_ref().map(|r| r.scope()) != scope.as_ref()
-            || inbox.account_epoch != epoch
+            || inbox.account_origin != origin
         {
             let next_request_id = inbox.next_request_id;
             *inbox = Inbox {
@@ -174,7 +172,7 @@ impl DesktopShellView {
             && self.collab_runtime.notifications.is_some()
             && let Some(scope) = scope
         {
-            inbox.account_epoch = epoch;
+            inbox.account_origin = origin;
             inbox.session.open(scope);
         }
         if !inbox.started {
@@ -288,6 +286,7 @@ impl DesktopShellView {
         inbox.started = true;
         let request_id = inbox.begin_request();
         inbox.error = None;
+        let auth_origin = self.cloud.auth_origin(request.scope());
         cx.notify();
         cx.spawn(async move |shell, cx| {
             let result = request
@@ -313,9 +312,18 @@ impl DesktopShellView {
                 .await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.notifications.get_or_insert(port);
+                if let Some(Err(error)) = &result {
+                    this.forward_cloud_remote_error(
+                        request.scope(),
+                        auth_origin,
+                        super::RemoteErrorScope::SessionOnly,
+                        error,
+                        cx,
+                    );
+                }
                 let active_scope = this.inbox_scope() == Some(request.scope())
-                    && this.cloud.notifications.account_epoch
-                        == this.cloud.auth_generations.get(request.scope()).copied();
+                    && this.cloud.notifications.account_origin == Some(auth_origin)
+                    && this.cloud.auth_origin(request.scope()) == auth_origin;
                 let inbox = &mut this.cloud.notifications;
                 let accepted = active_scope && inbox.session.accepts(&request);
                 inbox.finish_request(request_id);
@@ -383,6 +391,8 @@ impl DesktopShellView {
                     this.schedule_notification_refresh(cx);
                 } else if this.inbox_scope().is_some() && !this.cloud.notifications.started {
                     this.sync_notification_inbox(cx);
+                } else if this.inbox_scope().is_none() {
+                    this.cloud.notifications.refresh_tick = None;
                 }
                 cx.notify();
             });
@@ -391,6 +401,10 @@ impl DesktopShellView {
     }
 
     fn schedule_notification_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.inbox_scope().is_none() {
+            self.cloud.notifications.refresh_tick = None;
+            return;
+        }
         let inbox = &mut self.cloud.notifications;
         if !inbox.available() || !inbox.started || inbox.refresh_tick.is_some() {
             return;
@@ -422,15 +436,25 @@ impl DesktopShellView {
         };
         let query = PageQuery::new(None, PAGE_SIZE);
         let request_id = inbox.begin_request();
+        let auth_origin = self.cloud.auth_origin(request.scope());
         cx.spawn(async move |shell, cx| {
             let result = request
                 .run(|| async { port.list_notifications(request.scope(), &query).await })
                 .await;
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.notifications.get_or_insert(port);
+                if let Some(Err(error)) = &result {
+                    this.forward_cloud_remote_error(
+                        request.scope(),
+                        auth_origin,
+                        super::RemoteErrorScope::SessionOnly,
+                        error,
+                        cx,
+                    );
+                }
                 let active_scope = this.inbox_scope() == Some(request.scope())
-                    && this.cloud.notifications.account_epoch
-                        == this.cloud.auth_generations.get(request.scope()).copied();
+                    && this.cloud.notifications.account_origin == Some(auth_origin)
+                    && this.cloud.auth_origin(request.scope()) == auth_origin;
                 let inbox = &mut this.cloud.notifications;
                 let mut changed = false;
                 let visible = inbox.visible;
@@ -507,6 +531,8 @@ impl DesktopShellView {
                     this.schedule_notification_refresh(cx);
                 } else if this.inbox_scope().is_some() && !this.cloud.notifications.started {
                     this.sync_notification_inbox(cx);
+                } else if this.inbox_scope().is_none() {
+                    this.cloud.notifications.refresh_tick = None;
                 }
                 if changed || visible || !accepted {
                     cx.notify();

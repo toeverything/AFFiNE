@@ -232,6 +232,7 @@ impl DesktopShellView {
         };
         let mut local_copy_host = self.collab_runtime.local_copy_host.take();
         let generation = self.collab.members.generation;
+        let auth_origin = self.cloud.auth_origin(&scope);
         self.collab.members.busy = true;
         self.collab.members.error = None;
         self.finish_title_edit(false, cx);
@@ -390,12 +391,28 @@ impl DesktopShellView {
             }
             .await;
 
+            let still_current = match &persist_result {
+                Ok(()) => shell
+                    .update(cx, |this, _| {
+                        this.cloud.auth_origin(&scope) == auth_origin
+                            && this.cloud.access(&scope) == AccountAccess::Active
+                            && this.cloud.binding.as_ref().is_some_and(|b| {
+                                b.scope == scope
+                                    && b.remote_id == remote_workspace_id
+                                    && b.shell_id == shell_id
+                            })
+                    })
+                    .unwrap_or(false),
+                Err(_) => false,
+            };
             let leave_result = match persist_result {
-                Ok(()) => port
-                    .leave_workspace(&scope, &remote_workspace_id)
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error),
+                Ok(()) if still_current => Some(
+                    port.leave_workspace(&scope, &remote_workspace_id)
+                        .await
+                        .map_err(|error| (Some(error.clone()), error.to_string())),
+                ),
+                Ok(()) => None,
+                Err(error) => Some(Err((None, error))),
             };
 
             let _ = shell.update(cx, |this, cx| {
@@ -426,18 +443,33 @@ impl DesktopShellView {
                     this.save_local_workspaces();
                 }
                 match leave_result {
-                    Ok(()) => {
-                        this.remove_left_cloud_workspace(
-                            &scope,
-                            &remote_workspace_id,
-                            copied_idx,
-                            cx,
-                        );
+                    Some(Ok(())) => {
+                        if this.cloud.auth_origin(&scope) == auth_origin {
+                            this.remove_left_cloud_workspace(
+                                &scope,
+                                &remote_workspace_id,
+                                copied_idx,
+                                cx,
+                            );
+                        }
                     }
-                    Err(error) if this.collab.members.generation == generation => {
-                        this.collab.members.error = Some(error);
+                    Some(Err((remote_error, message))) => {
+                        if this.collab.members.generation == generation
+                            && this.cloud.auth_origin(&scope) == auth_origin
+                        {
+                            this.collab.members.error = Some(message);
+                        }
+                        if let Some(error) = remote_error {
+                            this.forward_cloud_remote_error(
+                                &scope,
+                                auth_origin,
+                                super::RemoteErrorScope::Workspace(remote_workspace_id),
+                                &error,
+                                cx,
+                            );
+                        }
                     }
-                    Err(_) => {}
+                    None => {}
                 }
                 this.drain_pending_invite_preview(cx);
                 cx.notify();

@@ -479,6 +479,7 @@ impl DesktopShellView {
             let key = (scope.clone(), workspace_id.clone());
             let request_id = self.cloud.workspace_names.allocate_request_id();
             let auth_epoch = self.cloud.auth_generations.get(&scope).copied();
+            let auth_origin = self.cloud.auth_origin(&scope);
             let root_generation = self
                 .cloud
                 .workspace_avatars
@@ -548,6 +549,15 @@ impl DesktopShellView {
                         .root_generation(&scope, &workspace_id)
                         == root_generation;
                     let mut changed = false;
+                    if let Err(error) = &snapshot {
+                        this.forward_cloud_remote_error(
+                            &scope,
+                            auth_origin,
+                            super::RemoteErrorScope::Workspace(workspace_id.clone()),
+                            error,
+                            cx,
+                        );
+                    }
                     if still_current {
                         if snapshot.is_ok() {
                             this.cloud.workspace_names.failed.remove(&key);

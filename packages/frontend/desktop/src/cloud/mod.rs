@@ -31,6 +31,9 @@ pub(crate) mod profile_image;
 pub mod public_reader;
 #[cfg(test)]
 mod recovery_banner_tests;
+mod remote_error;
+#[cfg(test)]
+mod remote_error_tests;
 mod replica_clock;
 mod revoke_ops;
 mod settings_ops;
@@ -80,6 +83,7 @@ pub use migration::{DesktopMigration, DesktopMigrationHost};
 pub use public_reader::{
     PUBLIC_SECTION_PAGE_SIZE, PublicDocView, PublicParagraph, PublicReaderState, PublicReaderView,
 };
+pub(crate) use remote_error::{AuthErrorOrigin, RemoteErrorScope};
 pub(crate) use revoke_ops::DesktopSignOutMode;
 pub use revoke_ops::PendingWriteSnapshot;
 pub use settings_ops::{
@@ -204,7 +208,12 @@ pub struct DesktopCloudState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) projected: replica_clock::ProjectedRevisions,
     pub(super) unbound_web_copies: std::collections::BTreeSet<String>,
-    pub(crate) pending_errors: VecDeque<(AccountScope, Option<String>, RemoteError)>,
+    pub(crate) pending_errors: VecDeque<(
+        AccountScope,
+        Option<AuthErrorOrigin>,
+        Option<String>,
+        RemoteError,
+    )>,
     /// The reads of the published documents and member names of the active cloud workspace.
     pub(crate) doc_facts: collab::DocFactsRequests,
     pub(crate) native: bool,
@@ -673,6 +682,7 @@ impl DesktopCloud {
         if let SignOutProgress::SignedOut { effects } = &progress {
             self.stop_migration(scope, true).await;
             self.accounts.remove(scope);
+            self.clear_sealed_for_scope(scope);
             self.apply_effects(
                 effects
                     .iter()

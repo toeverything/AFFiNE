@@ -5,7 +5,7 @@ use affine_store::AccountScope;
 use ui::Context;
 
 use super::last_workspace::RestoreMode;
-use super::{CloudBinding, CloudDialog, CloudMoveRequest, DesktopCloudWorkspace};
+use super::{CloudBinding, CloudDialog, CloudMoveRequest, DesktopCloudWorkspace, RemoteErrorScope};
 use crate::{DesktopShellView, doc_store::SessionWriter};
 
 impl DesktopShellView {
@@ -41,6 +41,7 @@ impl DesktopShellView {
         let Some(request) = self.cloud.move_request.clone() else {
             return;
         };
+        let expected_origin = self.cloud.auth_origin(&request.scope);
         let (task_request, now_ms, revision) = (
             request.clone(),
             self.cloud_now_ms(),
@@ -48,16 +49,21 @@ impl DesktopShellView {
         );
         self.run_cloud(
             async move |cloud| {
-                Ok(cloud
+                let res = cloud
                     .advance_migration(
                         &task_request.scope,
                         &task_request.local_id,
                         &task_request.name,
                         now_ms,
                     )
-                    .await)
+                    .await;
+                let committed_id = res
+                    .is_err()
+                    .then(|| cloud.committed_workspace_id())
+                    .flatten();
+                Ok((res, committed_id))
             },
-            move |this, result, cx| match result {
+            move |this, (result, committed_id), cx| match result {
                 Ok(Some((id, replica))) => {
                     let activate = this.state.store.active_workspace().id == request.local_id;
                     this.mount_cloud_workspace(
@@ -94,18 +100,43 @@ impl DesktopShellView {
                     this.cloud.enable_cloud_retry_task = Some(retry);
                 }
                 Ok(None) => {}
-                Err(error) => this.fail_enable_cloud(error, revision, cx),
+                Err(error) => {
+                    this.fail_enable_cloud(&error, revision, cx);
+                    let target = committed_id
+                        .map(RemoteErrorScope::Workspace)
+                        .unwrap_or(RemoteErrorScope::SessionOnly);
+                    this.forward_client_error(&request.scope, expected_origin, target, &error, cx);
+                }
             },
             cx,
         );
     }
     pub(crate) fn adopt_enable_cloud(&mut self, candidate: String, cx: &mut Context<Self>) {
+        let scope = self
+            .cloud
+            .move_request
+            .as_ref()
+            .map(|request| request.scope.clone())
+            .or_else(|| self.cloud.active_scope.clone());
+        let expected_origin = scope.as_ref().map(|scope| self.cloud.auth_origin(scope));
+        let candidate_id = candidate.clone();
         let revision = self.cloud.dialog_revision;
         self.run_cloud(
             async move |cloud| Ok(cloud.adopt_migration(&candidate).await),
             move |this, result, cx| match result {
                 Ok(()) => this.advance_enable_cloud(cx),
-                Err(error) => this.fail_enable_cloud(error, revision, cx),
+                Err(error) => {
+                    this.fail_enable_cloud(&error, revision, cx);
+                    if let (Some(scope), Some(origin)) = (scope.as_ref(), expected_origin) {
+                        this.forward_client_error(
+                            scope,
+                            origin,
+                            RemoteErrorScope::Workspace(candidate_id),
+                            &error,
+                            cx,
+                        );
+                    }
+                }
             },
             cx,
         );
@@ -183,10 +214,20 @@ impl DesktopShellView {
         if restore.is_none() {
             self.cloud.workspace_error = None;
         }
+        let expected_origin = self.cloud.auth_origin(&scope);
         let (task_scope, task_id) = (scope.clone(), id.clone());
         self.run_cloud(
             async move |cloud| Ok(cloud.open_workspace(&task_scope, &task_id).await),
             move |this, outcome, cx| {
+                if let Err(error) = &outcome {
+                    this.forward_client_error(
+                        &scope,
+                        expected_origin,
+                        RemoteErrorScope::Workspace(id.clone()),
+                        error,
+                        cx,
+                    );
+                }
                 if restore.is_some_and(|nav_gen| !this.finish_workspace_restore(nav_gen, cx)) {
                     return;
                 }
@@ -230,12 +271,10 @@ impl DesktopShellView {
         activate: bool,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .cloud
-            .pending_errors
-            .iter()
-            .any(|(pending_scope, pending_id, error)| {
+        if self.cloud.pending_errors.iter().any(
+            |(pending_scope, pending_origin, pending_id, error)| {
                 pending_scope == &scope
+                    && pending_origin.is_none_or(|origin| self.cloud.auth_origin(&scope) == origin)
                     && pending_id
                         .as_ref()
                         .is_none_or(|pending_id| pending_id == &id)
@@ -243,8 +282,8 @@ impl DesktopShellView {
                         error,
                         RemoteError::PermissionRevoked | RemoteError::AccountDeleted
                     )
-            })
-        {
+            },
+        ) {
             return;
         }
         let state = &mut self.state.store;

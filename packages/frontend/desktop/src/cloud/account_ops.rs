@@ -211,6 +211,7 @@ impl DesktopShellView {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_revoke_session_result(
         &mut self,
         scope: AccountScope,
@@ -219,14 +220,39 @@ impl DesktopShellView {
         result: Result<(), RemoteError>,
         cx: &mut Context<Self>,
     ) {
+        let expected_origin = super::AuthErrorOrigin {
+            generation: expected_generation,
+            session_epoch: self.cloud.session_epochs.get(&scope).copied(),
+        };
+        self.apply_revoke_session_result_with_origin(
+            scope,
+            session_id,
+            expected_origin,
+            result,
+            cx,
+        );
+    }
+
+    fn apply_revoke_session_result_with_origin(
+        &mut self,
+        scope: AccountScope,
+        session_id: &str,
+        expected_origin: super::AuthErrorOrigin,
+        result: Result<(), RemoteError>,
+        cx: &mut Context<Self>,
+    ) {
         if self.cloud.access(&scope) != AccountAccess::Active
-            || self.cloud.auth_generation(&scope) != expected_generation
+            || self.cloud.auth_origin(&scope) != expected_origin
         {
             self.cloud.account_security.remove(&scope);
             cx.notify();
             return;
         }
-        let entry = self.cloud.account_security.entry(scope).or_default();
+        let entry = self
+            .cloud
+            .account_security
+            .entry(scope.clone())
+            .or_default();
         entry.revoking_session_id = None;
         match result {
             Ok(()) => {
@@ -235,6 +261,13 @@ impl DesktopShellView {
             }
             Err(error) => {
                 entry.sessions_error = Some(format_account_security_error(&error));
+                self.forward_cloud_remote_error(
+                    &scope,
+                    expected_origin,
+                    super::RemoteErrorScope::SessionOnly,
+                    &error,
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -294,7 +327,8 @@ impl DesktopShellView {
             state.sessions_loading = true;
             state.sessions_error = None;
         }
-        let expected_generation = self.cloud.auth_generation(&scope);
+        let expected_origin = self.cloud.auth_origin(&scope);
+        let expected_generation = expected_origin.generation;
         cx.notify();
         let task_scope = scope.clone();
         self.cloud.background_read = true;
@@ -321,12 +355,18 @@ impl DesktopShellView {
                 this.cloud.background_read = false;
                 // A read that the server refuses for the session ends the session. The actions
                 // that wait for the read do not run then.
-                let ended = (session_end(&quota).or_else(|| session_end(&sessions)))
-                    .or_else(|| session_end(&sign_in))
-                    .filter(|_| {
-                        this.cloud.access(&scope) == AccountAccess::Active
-                            && this.cloud.auth_generation(&scope) == expected_generation
-                    });
+                let session_ends = [
+                    session_end(&quota),
+                    session_end(&sessions),
+                    session_end(&sign_in),
+                ];
+                let ended =
+                    super::remote_error::most_severe_auth_error(session_ends.iter().flatten())
+                        .cloned()
+                        .filter(|_| {
+                            this.cloud.access(&scope) == AccountAccess::Active
+                                && this.cloud.auth_origin(&scope) == expected_origin
+                        });
                 this.apply_account_security_result(
                     scope.clone(),
                     expected_generation,
@@ -340,7 +380,13 @@ impl DesktopShellView {
                 }
                 this.run_deferred_account_action(cx);
                 if let Some(error) = ended {
-                    this.cloud_remote_error(scope, None, error, cx);
+                    let _ = this.cloud_remote_error_from_origin(
+                        scope,
+                        Some(expected_origin),
+                        None,
+                        error,
+                        cx,
+                    );
                 }
             },
             cx,
@@ -540,17 +586,17 @@ impl DesktopShellView {
             .or_default();
         state.revoking_session_id = Some(session_id.clone());
         state.sessions_error = None;
-        let expected_generation = self.cloud.auth_generation(&scope);
+        let expected_origin = self.cloud.auth_origin(&scope);
         cx.notify();
         let task_scope = scope.clone();
         let task_id = session_id.clone();
         self.run_cloud(
             async move |cloud| Ok(cloud.revoke_session(&task_scope, &task_id).await),
             move |this, result, cx| {
-                this.apply_revoke_session_result(
+                this.apply_revoke_session_result_with_origin(
                     scope,
                     &session_id,
-                    expected_generation,
+                    expected_origin,
                     result,
                     cx,
                 );

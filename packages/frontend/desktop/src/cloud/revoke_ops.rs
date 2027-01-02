@@ -1,8 +1,7 @@
 //! Guarded device revocation (`RevokeCurrentDevice` and `RevokeAllDevices`) for Desktop cloud.
 
-use affine_client::{
-    auth::{AccountAccess, AuthEffect, AuthError, SignOutChoice, SignOutGuard, SignOutProgress},
-    remote::RemoteError,
+use affine_client::auth::{
+    AccountAccess, AuthEffect, AuthError, SignOutChoice, SignOutGuard, SignOutProgress,
 };
 use affine_store::AccountScope;
 use ui::Context;
@@ -73,6 +72,7 @@ impl DesktopCloud {
         {
             self.stop_migration(scope, true).await;
             self.accounts.remove(scope);
+            self.clear_sealed_for_scope(scope);
             self.apply_effects(effects, now_ms).await?;
             return Ok(true);
         }
@@ -188,6 +188,7 @@ impl DesktopCloud {
         if let SignOutProgress::SignedOut { effects } = &progress {
             self.stop_migration(scope, true).await;
             self.accounts.remove(scope);
+            self.clear_sealed_for_scope(scope);
             self.apply_effects(effects.clone(), now_ms)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -202,9 +203,15 @@ impl DesktopCloud {
         all_devices: bool,
         now_ms: i64,
     ) -> String {
-        let stop_sync = matches!(err, AuthError::Remote(RemoteError::SessionExpired))
-            || self.coordinator.pending_local_cleanup(scope).is_some();
-        if stop_sync {
+        if let AuthError::Remote(
+            ref remote @ (affine_client::remote::RemoteError::SessionExpired
+            | affine_client::remote::RemoteError::AccountDeleted),
+        ) = err
+        {
+            let _ = self
+                .on_remote_error(scope, None, remote.clone(), now_ms)
+                .await;
+        } else if self.coordinator.pending_local_cleanup(scope).is_some() {
             let _ = self
                 .host
                 .apply_account_effect(
@@ -447,6 +454,13 @@ impl DesktopShellView {
                     Ok(_) => {}
                     Err(message) => {
                         let access = this.cloud.access(&cb_scope);
+                        if matches!(access, AccountAccess::ReauthRequired | AccountAccess::Sealed) {
+                            this.stop_enable_cloud(&cb_scope, access);
+                        }
+                        if access == AccountAccess::Sealed {
+                            this.clear_cloud_workspace_names_for_scope(&cb_scope, cx);
+                            this.forget_cloud_workspace(|last| last.scope == cb_scope);
+                        }
                         let cleanup = this.cloud.pending_local_cleanup.contains_key(&cb_scope);
                         if this.cloud.dialog.is_some()
                             || access == AccountAccess::ReauthRequired

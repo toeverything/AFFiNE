@@ -10,7 +10,7 @@ use affine_client::{
         DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
         InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, LinkPreviewPort,
         MemberInviteStatus, MemberQuery, NotificationsPort, OpaqueEventHub, PublicDocReader,
-        RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
+        RemoteError, RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -20,13 +20,13 @@ use super::workspace_names::WorkspaceNameStore;
 pub const MEMBERS_PAGE_SIZE: u32 = 20;
 pub const HISTORY_PAGE_SIZE: u32 = 20;
 
-/// Read the members for author labels. Return the pages that arrived and whether a page failed.
+/// Read the members for author labels. Return the pages that arrived and any remote error.
 pub(super) async fn list_doc_fact_members(
     port: &mut dyn WorkspaceMembersPort,
     scope: &AccountScope,
     workspace_id: &str,
     mut is_current: impl FnMut() -> bool,
-) -> (Vec<WorkspaceMember>, bool) {
+) -> (Vec<WorkspaceMember>, Option<RemoteError>) {
     const MEMBER_NAMES_LIMIT: u32 = 200;
     let mut members = Vec::new();
     loop {
@@ -37,13 +37,14 @@ pub(super) async fn list_doc_fact_members(
             take,
             query: None,
         };
-        let Ok(page) = port.list_members(scope, workspace_id, query).await else {
-            return (members, true);
+        let page = match port.list_members(scope, workspace_id, query).await {
+            Ok(page) => page,
+            Err(error) => return (members, Some(error)),
         };
         let empty = page.members.is_empty();
         members.extend(page.members.into_iter().take(take as usize));
         if !page.has_more || empty || members.len() as u32 == MEMBER_NAMES_LIMIT || !is_current() {
-            return (members, false);
+            return (members, None);
         }
     }
 }

@@ -152,6 +152,10 @@ pub struct DesktopCloud {
     pub(super) restore_request: Option<super::last_workspace::RestoreRequest>,
     /// The accounts whose workspace list the server answered.
     loaded_catalogs: std::collections::BTreeSet<AccountScope>,
+    /// Accounts and workspaces sealed by remote errors, retained across `publish` even when
+    /// absent from the current catalog.
+    sealed_accounts: BTreeSet<AccountScope>,
+    sealed_workspaces: BTreeSet<(AccountScope, String)>,
     pub(super) server_features_used: Rc<Cell<bool>>,
     feature_probe_pending: Cell<bool>,
     pub(super) probed_origins: Rc<RefCell<BTreeSet<CanonicalOrigin>>>,
@@ -185,6 +189,8 @@ impl DesktopCloud {
             web_session_retry: None,
             restore_request: None,
             loaded_catalogs: Default::default(),
+            sealed_accounts: Default::default(),
+            sealed_workspaces: Default::default(),
             server_features_used: Rc::default(),
             feature_probe_pending: Cell::default(),
             probed_origins: Rc::default(),
@@ -221,12 +227,18 @@ impl DesktopCloud {
             .cloned()
             .collect();
         let visible = self.coordinator.visible_accounts();
+        let sealed_accounts = self
+            .sealed_accounts
+            .iter()
+            .filter(|scope| self.coordinator.access(scope) == AccountAccess::Sealed)
+            .cloned();
         state.access = affine_client::collect_btree_map(
             visible
                 .iter()
                 .cloned()
                 .chain(self.accounts.keys().cloned())
                 .chain(state.binding.iter().map(|binding| binding.scope.clone()))
+                .chain(sealed_accounts)
                 .map(|scope| {
                     let access = self.coordinator.access(&scope);
                     (scope, access)
@@ -245,13 +257,32 @@ impl DesktopCloud {
         self.publish_account_security(state);
         let access = &state.access;
         (state.billing).retain_active(|scope| access.get(scope) == Some(&AccountAccess::Active));
-        state.workspace_access =
-            affine_client::collect_btree_map(self.accounts.iter().flat_map(|(scope, account)| {
-                account.workspaces.iter().map(|workspace| {
-                    let access = self.coordinator.workspace_access(scope, &workspace.id);
-                    ((scope.clone(), workspace.id.clone()), access)
+        let sealed_workspaces = self
+            .sealed_workspaces
+            .iter()
+            .cloned()
+            .chain(
+                state
+                    .binding
+                    .iter()
+                    .map(|binding| (binding.scope.clone(), binding.remote_id.clone())),
+            )
+            .chain(state.mounted_keys.keys().cloned())
+            .filter(|(scope, id)| {
+                self.coordinator.workspace_access(scope, id) == AccountAccess::Sealed
+            })
+            .map(|key| (key, AccountAccess::Sealed));
+        state.workspace_access = affine_client::collect_btree_map(
+            self.accounts
+                .iter()
+                .flat_map(|(scope, account)| {
+                    account.workspaces.iter().map(|workspace| {
+                        let access = self.coordinator.workspace_access(scope, &workspace.id);
+                        ((scope.clone(), workspace.id.clone()), access)
+                    })
                 })
-            }));
+                .chain(sealed_workspaces),
+        );
         // A cookie names one account of the page: an account that syncs takes over from one
         // whose session ended.
         let active =
@@ -480,6 +511,12 @@ impl DesktopCloud {
         self.host.open_workspace(scope, workspace_id).await
     }
 
+    pub(crate) fn committed_workspace_id(&self) -> Option<String> {
+        self.committed_workspace
+            .as_ref()
+            .map(|commit| commit.remote_workspace_id.clone())
+    }
+
     pub async fn advance_migration(
         &mut self,
         scope: &AccountScope,
@@ -503,16 +540,19 @@ impl DesktopCloud {
         let Some(commit) = &self.committed_workspace else {
             return Ok(None);
         };
-        let workspace = self
-            .host
-            .open_workspace(&commit.scope, &commit.remote_workspace_id)
-            .await?;
-        let id = commit.remote_workspace_id.clone();
-        self.committed_workspace = None;
-        self.migration = None;
+        let (commit_scope, id) = (commit.scope.clone(), commit.remote_workspace_id.clone());
+        let workspace = self.open_workspace(&commit_scope, &id).await?;
         if let Err(error) = self.load_catalog(scope).await {
+            if matches!(
+                error,
+                RemoteError::SessionExpired | RemoteError::AccountDeleted
+            ) {
+                return Err(error.into());
+            }
             self.notice = Some(error.to_string());
         }
+        self.committed_workspace = None;
+        self.migration = None;
         let account = self.accounts.entry(scope.clone()).or_default();
         if !account
             .workspaces
@@ -535,7 +575,13 @@ impl DesktopCloud {
         error: RemoteError,
         now_ms: i64,
     ) -> ClientResult<()> {
-        let account_sealed = workspace_id.is_none() || error == RemoteError::AccountDeleted;
+        if !super::remote_error::remote_error_eligible(self.coordinator.access(scope), &error) {
+            return Ok(());
+        }
+        let workspace_id = (error != RemoteError::AccountDeleted)
+            .then_some(workspace_id)
+            .flatten();
+        let account_sealed = workspace_id.is_none();
         match error {
             // Only the session endpoint ends a cookie session.
             RemoteError::SessionExpired if self.registry.platform() == PlatformKind::Web => {
@@ -556,7 +602,11 @@ impl DesktopCloud {
             }
             RemoteError::PermissionRevoked | RemoteError::AccountDeleted => {
                 if account_sealed {
+                    self.sealed_accounts.insert(scope.clone());
                     self.stop_migration(scope, true).await;
+                } else if let Some(id) = workspace_id {
+                    self.sealed_workspaces
+                        .insert((scope.clone(), id.to_owned()));
                 }
                 let effects = self.coordinator.on_permission_revoked(scope, workspace_id);
                 self.apply_effects(effects, now_ms).await?;
@@ -564,6 +614,11 @@ impl DesktopCloud {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(super) fn clear_sealed_for_scope(&mut self, scope: &AccountScope) {
+        self.sealed_accounts.remove(scope);
+        self.sealed_workspaces.retain(|(s, _)| s != scope);
     }
 
     pub(crate) fn add_workspace_for_scope(

@@ -678,7 +678,7 @@ fn clicking_comment_actions_over_the_quote_does_not_reveal_it() {
 }
 
 #[test]
-fn reply_permission_error_keeps_the_scoped_draft_and_existing_thread() {
+fn reply_permission_error_keeps_the_scoped_draft_and_clears_threads() {
     let desktop = Desktop::open(ThemeMode::Light);
     let draft = CommentDraftTarget::Reply(THREAD.into());
     desktop.update(|shell, _, cx| {
@@ -700,7 +700,8 @@ fn reply_permission_error_keeps_the_scoped_draft_and_existing_thread() {
             comments.session.draft(&draft),
             Some(&json!("Keep this reply"))
         );
-        assert_eq!(comments.rows.threads[0].replies.len(), 1);
+        assert!(comments.rows.threads.is_empty() && comments.composer.is_none());
+        assert!(comments.focused.is_none() && comments.pending_delete.is_none());
     });
 }
 

@@ -16,6 +16,7 @@ use playground::CommentSelection;
 use serde_json::json;
 use ui::Context;
 
+use super::RemoteErrorScope;
 use affine_client::remote::{
     CommentRows, comment_body, comment_plain_text, with_comment_plain_text,
 };
@@ -527,6 +528,7 @@ impl DesktopShellView {
             _ => CommentDocMode::Page,
         };
         let draft_revision = state.composer_revision;
+        let auth_origin = self.cloud.auth_origin(request.scope());
         if !in_inbox {
             self.cloud.comments.pending_delete = None;
         }
@@ -534,124 +536,143 @@ impl DesktopShellView {
         self.cloud.comments.error = None;
         cx.notify();
         cx.spawn(async move |shell, cx| {
-            let (fetched_perms, result) = if matches!(action, CommentAction::Sync) {
-                let perm_state = if fetch_permissions {
-                    let res = port.comment_permissions(request.scope(), &target).await;
-                    Some(CommentPermissionsState::from_result(res.as_ref().copied()))
-                } else {
-                    None
-                };
-                if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
-                    (perm_state, Some(Ok(Response::ReadDenied)))
-                } else {
-                    let res = match shell.update(cx, |this, _| {
-                        let session = &this.cloud.comments.session;
-                        (this.live_comment_context(&request, &target) && session.accepts(&request))
-                            .then(|| session.sync_changes(&mut *port, PAGE_SIZE))
-                    }) {
-                        Ok(Some(sync)) => sync.await.map(|receipt| receipt.map(Response::Sync)),
-                        _ => None,
+            let (fetched_perms, perm_error, result) =
+                if matches!(action, CommentAction::Sync | CommentAction::List) {
+                    let (perm_state, perm_err) = if fetch_permissions {
+                        let res = port.comment_permissions(request.scope(), &target).await;
+                        (
+                            Some(CommentPermissionsState::from_result(res.as_ref().copied())),
+                            res.err(),
+                        )
+                    } else {
+                        (None, None)
                     };
-                    (perm_state, res)
-                }
-            } else if matches!(action, CommentAction::List) {
-                let perm_state = if fetch_permissions {
-                    let res = port.comment_permissions(request.scope(), &target).await;
-                    Some(CommentPermissionsState::from_result(res.as_ref().copied()))
+                    let res = if let Some(
+                        e @ (RemoteError::SessionExpired | RemoteError::AccountDeleted),
+                    ) = &perm_err
+                    {
+                        Some(Err(e.clone()))
+                    } else if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
+                        Some(Ok(Response::ReadDenied))
+                    } else if matches!(action, CommentAction::Sync) {
+                        match shell.update(cx, |this, _| {
+                            let session = &this.cloud.comments.session;
+                            (this.live_comment_context(&request, &target)
+                                && session.accepts(&request))
+                            .then(|| session.sync_changes(&mut *port, PAGE_SIZE))
+                        }) {
+                            Ok(Some(sync)) => sync.await.map(|receipt| receipt.map(Response::Sync)),
+                            _ => None,
+                        }
+                    } else {
+                        request
+                            .run(|| async {
+                                let Some(query) = query else {
+                                    return Err(rejected());
+                                };
+                                let page =
+                                    port.list_comments(request.scope(), &target, &query).await?;
+                                Ok(Response::List(query, page))
+                            })
+                            .await
+                    };
+                    (perm_state, perm_err, res)
                 } else {
-                    None
-                };
-                let res = if perm_state.is_some_and(CommentPermissionsState::is_read_denied) {
-                    Some(Ok(Response::ReadDenied))
-                } else {
-                    request
-                        .run(|| async {
-                            let Some(query) = query else {
-                                return Err(rejected());
-                            };
-                            let page = port.list_comments(request.scope(), &target, &query).await?;
-                            Ok(Response::List(query, page))
-                        })
-                        .await
-                };
-                (perm_state, res)
-            } else {
-                let work = async {
-                    match &action {
-                        CommentAction::Submit => {
-                            let Some(composer) = &composer else {
-                                return Err(rejected());
-                            };
-                            match composer {
-                                Composer::New(CommentDraftTarget::Root) => {
-                                    let content = comment_body(&body, quote.as_deref(), doc_mode);
-                                    port.create_comment(
-                                        request.scope(),
-                                        &CreateCommentInput {
-                                            doc_id: target.doc_id.clone(),
-                                            workspace_id: target.workspace_id.clone(),
-                                            doc_title,
-                                            doc_mode,
-                                            content,
-                                            mentions: None,
-                                        },
-                                    )
-                                    .await
-                                    .map(|comment| Response::NewComment(comment, selection))
-                                }
-                                Composer::New(CommentDraftTarget::Reply(id)) => {
-                                    let content = comment_body(&body, None, doc_mode);
-                                    port.create_reply(
-                                        request.scope(),
-                                        &CreateReplyInput {
-                                            comment_id: id.clone(),
-                                            doc_title,
-                                            doc_mode,
-                                            content,
-                                            mentions: None,
-                                        },
-                                    )
-                                    .await
-                                    .map(Response::NewReply)
-                                }
-                                Composer::Edit { id, parent, .. } => {
-                                    let Some(content) = edited.clone() else {
-                                        return Err(rejected());
-                                    };
-                                    let ok = if parent.is_some() {
-                                        port.update_reply(request.scope(), id, &content).await?
-                                    } else {
-                                        port.update_comment(request.scope(), id, &content).await?
-                                    };
-                                    ok.then(|| Response::Edit(id.clone(), parent.clone(), content))
+                    let work = async {
+                        match &action {
+                            CommentAction::Submit => {
+                                let Some(composer) = &composer else {
+                                    return Err(rejected());
+                                };
+                                match composer {
+                                    Composer::New(CommentDraftTarget::Root) => {
+                                        let content =
+                                            comment_body(&body, quote.as_deref(), doc_mode);
+                                        port.create_comment(
+                                            request.scope(),
+                                            &CreateCommentInput {
+                                                doc_id: target.doc_id.clone(),
+                                                workspace_id: target.workspace_id.clone(),
+                                                doc_title,
+                                                doc_mode,
+                                                content,
+                                                mentions: None,
+                                            },
+                                        )
+                                        .await
+                                        .map(|comment| Response::NewComment(comment, selection))
+                                    }
+                                    Composer::New(CommentDraftTarget::Reply(id)) => {
+                                        let content = comment_body(&body, None, doc_mode);
+                                        port.create_reply(
+                                            request.scope(),
+                                            &CreateReplyInput {
+                                                comment_id: id.clone(),
+                                                doc_title,
+                                                doc_mode,
+                                                content,
+                                                mentions: None,
+                                            },
+                                        )
+                                        .await
+                                        .map(Response::NewReply)
+                                    }
+                                    Composer::Edit { id, parent, .. } => {
+                                        let Some(content) = edited.clone() else {
+                                            return Err(rejected());
+                                        };
+                                        let ok = if parent.is_some() {
+                                            port.update_reply(request.scope(), id, &content).await?
+                                        } else {
+                                            port.update_comment(request.scope(), id, &content)
+                                                .await?
+                                        };
+                                        ok.then(|| {
+                                            Response::Edit(id.clone(), parent.clone(), content)
+                                        })
                                         .ok_or_else(rejected)
+                                    }
                                 }
                             }
+                            CommentAction::Resolve(id, value) => port
+                                .resolve_comment(request.scope(), id, *value)
+                                .await?
+                                .then(|| Response::Resolve(id.clone(), *value))
+                                .ok_or_else(rejected),
+                            CommentAction::Delete { id, parent } => {
+                                let ok = if parent.is_some() {
+                                    port.delete_reply(request.scope(), id).await?
+                                } else {
+                                    port.delete_comment(request.scope(), id).await?
+                                };
+                                ok.then(|| Response::Delete(id.clone(), parent.clone()))
+                                    .ok_or_else(rejected)
+                            }
+                            CommentAction::List | CommentAction::Sync => Err(rejected()),
                         }
-                        CommentAction::Resolve(id, value) => port
-                            .resolve_comment(request.scope(), id, *value)
-                            .await?
-                            .then(|| Response::Resolve(id.clone(), *value))
-                            .ok_or_else(rejected),
-                        CommentAction::Delete { id, parent } => {
-                            let ok = if parent.is_some() {
-                                port.delete_reply(request.scope(), id).await?
-                            } else {
-                                port.delete_comment(request.scope(), id).await?
-                            };
-                            ok.then(|| Response::Delete(id.clone(), parent.clone()))
-                                .ok_or_else(rejected)
-                        }
-                        CommentAction::List | CommentAction::Sync => Err(rejected()),
-                    }
+                    };
+                    // A mutation reports its result even after the panel moved to another
+                    // document, so the receipt can still settle the work that it started.
+                    (None, None, Some(work.await))
                 };
-                // A mutation reports its result even after the panel moved to another
-                // document, so the receipt can still settle the work that it started.
-                (None, Some(work.await))
-            };
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.comments.get_or_insert(port);
-                let current = this.comment_target_current(&request, &target, epoch);
+                if let Some(error) = super::remote_error::most_severe_auth_error(
+                    perm_error
+                        .as_ref()
+                        .into_iter()
+                        .chain(result.as_ref().and_then(|res| res.as_ref().err())),
+                ) {
+                    this.forward_cloud_remote_error(
+                        request.scope(),
+                        auth_origin,
+                        RemoteErrorScope::SessionOnly,
+                        error,
+                        cx,
+                    );
+                }
+                let same_origin = this.cloud.auth_origin(request.scope()) == auth_origin;
+                let current = same_origin && this.comment_target_current(&request, &target, epoch);
                 // The server holds the comment mutation now: sync the anchor or mark in its own
                 // document even when locked or when the panel moved to another document meanwhile.
                 if current
@@ -678,9 +699,13 @@ impl DesktopShellView {
                         this.sync_comment_doc_mark(doc_id, update, cx);
                     }
                 }
-                if !this.live_comment_context(&request, &target)
-                    || !this.cloud.comments.session.accepts(&request)
-                {
+                let accepts = this.cloud.comments.session.accepts(&request);
+                let live = same_origin && this.live_comment_context(&request, &target);
+                if !live || !accepts {
+                    if accepts {
+                        this.cloud.comments.busy = false;
+                        this.cloud.comments.tick = None;
+                    }
                     if current
                         && let Some(Ok(Response::NewComment(..) | Response::NewReply(..))) = &result
                         && let Some(Composer::New(draft)) = &composer
@@ -733,11 +758,7 @@ impl DesktopShellView {
                                 target.clone(),
                                 epoch,
                             );
-                            if in_inbox {
-                                this.cloud.comments.apply_read_denial();
-                            } else if this.cloud.comments.composer.take().is_some() {
-                                this.cloud.comments.composer_revision += 1;
-                            }
+                            this.cloud.comments.apply_read_denial();
                         }
                         this.cloud.comments.error = Some(error.to_string());
                         this.cloud.comments.tick = None;
@@ -800,14 +821,29 @@ mod tests {
     impl CommentsPort for StubCommentsPort {
         fn list_comments<'a>(
             &'a mut self,
-            _: &'a AccountScope,
+            scope: &'a AccountScope,
             _: &'a CommentTarget,
             _: &'a PageQuery,
         ) -> RemoteFuture<'a, Page<Comment>> {
-            Box::pin(async {
+            let user_id = scope.user_id.clone();
+            Box::pin(async move {
                 Ok(Page {
-                    total_count: 0,
-                    items: Vec::new(),
+                    total_count: 1,
+                    items: vec![Comment {
+                        entry: affine_client::remote::CommentEntry {
+                            id: "c-1".into(),
+                            author: Some(affine_client::remote::CommentAuthor {
+                                id: user_id,
+                                name: "Lin".into(),
+                                avatar_url: None,
+                            }),
+                            content: serde_json::json!({}),
+                            created_at_ms: 1,
+                            updated_at_ms: 1,
+                        },
+                        resolved: false,
+                        replies: Vec::new(),
+                    }],
                     start_cursor: None,
                     end_cursor: None,
                     has_next_page: false,
@@ -1152,5 +1188,262 @@ mod tests {
         });
         frame();
         assert_eq!(bound_count(shell_entity), 1);
+    }
+
+    struct AuthErrorCommentsPort {
+        perm_result: affine_client::remote::RemoteResult<
+            Option<affine_client::remote::DocCommentPermissions>,
+        >,
+        resolve_err: affine_client::remote::RemoteError,
+    }
+
+    impl CommentsPort for AuthErrorCommentsPort {
+        fn comment_permissions<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CommentTarget,
+        ) -> RemoteFuture<'a, Option<affine_client::remote::DocCommentPermissions>> {
+            let res = self.perm_result.clone();
+            Box::pin(async move { res })
+        }
+
+        fn list_comments<'a>(
+            &'a mut self,
+            scope: &'a AccountScope,
+            _: &'a CommentTarget,
+            _: &'a PageQuery,
+        ) -> RemoteFuture<'a, Page<Comment>> {
+            let user_id = scope.user_id.clone();
+            Box::pin(async move {
+                Ok(Page {
+                    total_count: 1,
+                    items: vec![Comment {
+                        entry: affine_client::remote::CommentEntry {
+                            id: "c-1".into(),
+                            author: Some(affine_client::remote::CommentAuthor {
+                                id: user_id,
+                                name: "Lin".into(),
+                                avatar_url: None,
+                            }),
+                            content: serde_json::json!({}),
+                            created_at_ms: 1,
+                            updated_at_ms: 1,
+                        },
+                        resolved: false,
+                        replies: Vec::new(),
+                    }],
+                    start_cursor: None,
+                    end_cursor: None,
+                    has_next_page: false,
+                })
+            })
+        }
+
+        fn list_comment_changes<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CommentTarget,
+            _: &'a PageQuery,
+        ) -> RemoteFuture<'a, CommentChangePage> {
+            Box::pin(async {
+                Ok(CommentChangePage::Changes(Page {
+                    total_count: 0,
+                    items: Vec::new(),
+                    start_cursor: None,
+                    end_cursor: None,
+                    has_next_page: false,
+                }))
+            })
+        }
+
+        fn create_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CreateCommentInput,
+        ) -> RemoteFuture<'a, Comment> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn update_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a serde_json::Value,
+        ) -> RemoteFuture<'a, bool> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn delete_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn resolve_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: bool,
+        ) -> RemoteFuture<'a, bool> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn create_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CreateReplyInput,
+        ) -> RemoteFuture<'a, Reply> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn update_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+            _: &'a serde_json::Value,
+        ) -> RemoteFuture<'a, bool> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+
+        fn delete_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            let err = self.resolve_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+    }
+
+    #[test]
+    fn prefetch_comment_permissions_forwards_session_errors_and_blocks_reauth_required() {
+        use affine_client::remote::{CommentPermissionsState, DocCommentPermissions, RemoteError};
+
+        let scope = AccountScope {
+            origin: "https://example.com".parse().expect("origin"),
+            user_id: "lin".into(),
+        };
+        let target = CommentTarget {
+            workspace_id: "team-ws".into(),
+            doc_id: "doc-arch".into(),
+        };
+
+        let open_shell = |port: AuthErrorCommentsPort| {
+            let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-10");
+            state.open_doc_in_active_pane("doc-arch");
+            let ws_idx = state.store.active_workspace_idx;
+            state.store.workspaces[ws_idx].kind = WorkspaceKind::Cloud;
+            let platform = HeadlessPlatform::new(1280, 800, 1.0);
+            let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+            let sc = scope.clone();
+            let wh = app.update(|cx| {
+                register_desktop_fonts(cx).expect("fonts");
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| {
+                            let mut shell = DesktopShellView::new(state, cx);
+                            let shell_id = shell.state.store.active_workspace().id.clone();
+                            let session = WorkspaceSession::new(
+                                "team-ws",
+                                "lin",
+                                1,
+                                HostKind::Native,
+                                "demo",
+                                "https://example.com",
+                                1_796_385_600_000,
+                            )
+                            .expect("session");
+                            shell.cloud.active_scope = Some(sc.clone());
+                            shell.cloud.access.insert(sc.clone(), AccountAccess::Active);
+                            shell.cloud.auth_generations.insert(sc.clone(), 1);
+                            shell.cloud.accounts.insert(
+                                sc.clone(),
+                                crate::cloud::DesktopCloudAccount {
+                                    profile: None,
+                                    workspaces: vec![affine_client::remote::RemoteWorkspace {
+                                        id: "team-ws".into(),
+                                        name: "Team".into(),
+                                        read_only: false,
+                                    }],
+                                },
+                            );
+                            shell.cloud.binding = Some(CloudBinding {
+                                scope: sc,
+                                remote_id: "team-ws".into(),
+                                shell_id,
+                                session: Arc::new(Mutex::new(session)),
+                                editor_updates: Default::default(),
+                                doc_id: Some("doc-arch".into()),
+                                collaborators: Vec::new(),
+                            });
+                            shell.attach_collab_ports(
+                                DesktopCollabPorts {
+                                    comments: Some(Box::new(port)),
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                            shell
+                        })
+                    },
+                )
+                .expect("window")
+            });
+            (platform, app, wh)
+        };
+
+        // Prefetch comment_permissions forwards SessionExpired and AccountDeleted, and
+        // comment_permissions returns NONE under ReauthRequired / Sealed (#3736).
+        for (err, want) in [
+            (RemoteError::SessionExpired, AccountAccess::ReauthRequired),
+            (RemoteError::AccountDeleted, AccountAccess::Sealed),
+        ] {
+            let (platform, app, wh) = open_shell(AuthErrorCommentsPort {
+                perm_result: Err(err),
+                resolve_err: RemoteError::TransientNetwork,
+            });
+            app.update(|cx| {
+                wh.update(cx, |shell, _, cx| {
+                    shell.cloud.comments.permissions.set(
+                        scope.clone(),
+                        target.clone(),
+                        Some(1),
+                        CommentPermissionsState::Resolved(DocCommentPermissions::ALL),
+                    );
+                    assert_eq!(
+                        shell.comment_permissions("doc-arch"),
+                        DocCommentPermissions::ALL
+                    );
+                    shell.prefetch_comment_permissions(scope.clone(), target.clone(), Some(1), cx);
+                })
+                .expect("prefetch");
+            });
+            platform.run_until_parked();
+            app.update(|cx| {
+                wh.update(cx, |shell, _, _| {
+                    assert_eq!(shell.cloud.access(&scope), want);
+                    assert_eq!(
+                        shell.comment_permissions("doc-arch"),
+                        DocCommentPermissions::NONE
+                    );
+                })
+                .expect("assert");
+            });
+        }
     }
 }

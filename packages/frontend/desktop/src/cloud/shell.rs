@@ -168,8 +168,13 @@ impl DesktopShellView {
                 this.evacuate_cloud_workspace(cx);
                 this.prune_cloud_workspaces();
                 this.prune_cloud_workspace_names(cx);
-                if let Some((scope, workspace, error)) = this.cloud.pending_errors.pop_front() {
-                    this.cloud_remote_error(scope, workspace, error, cx);
+                while !this.cloud.busy
+                    && let Some((scope, origin, workspace, error)) =
+                        this.cloud.pending_errors.pop_front()
+                {
+                    if this.dispatch_pending_remote_error(scope, origin, workspace, error, cx) {
+                        break;
+                    }
                 }
                 this.resume_workspace_restore(cx);
                 this.probe_restored_features(cx);
@@ -503,69 +508,7 @@ impl DesktopShellView {
         error: RemoteError,
         cx: &mut Context<Self>,
     ) {
-        if error == RemoteError::SessionExpired && self.check_web_session_for_401(cx) {
-            return;
-        }
-        // Evacuate and block export before waiting for host storage or transport.
-        let access = match error {
-            RemoteError::SessionExpired => Some(AccountAccess::ReauthRequired),
-            RemoteError::PermissionRevoked | RemoteError::AccountDeleted => {
-                Some(AccountAccess::Sealed)
-            }
-            _ => None,
-        };
-        if let Some(access) = access {
-            if access == AccountAccess::ReauthRequired
-                || workspace_id.is_none()
-                || error == RemoteError::AccountDeleted
-            {
-                // Drop the waiting action now. The read can publish the old access again before
-                // this error reaches the runtime.
-                self.drop_deferred_account_action(&scope);
-                self.stop_enable_cloud(&scope, access);
-            }
-            if access == AccountAccess::Sealed
-                && let Some(id) = &workspace_id
-            {
-                self.cloud
-                    .workspace_access
-                    .insert((scope.clone(), id.clone()), access);
-                if error == RemoteError::AccountDeleted {
-                    self.clear_cloud_workspace_names_for_scope(&scope, cx);
-                }
-            } else {
-                self.cloud.access.insert(scope.clone(), access);
-                if error == RemoteError::AccountDeleted || access == AccountAccess::Sealed {
-                    self.clear_cloud_workspace_names_for_scope(&scope, cx);
-                }
-            }
-            // The server ended the account or the workspace: the record opens neither again.
-            match (&workspace_id, access) {
-                (_, AccountAccess::ReauthRequired) => {}
-                (Some(id), _) if error != RemoteError::AccountDeleted => self
-                    .forget_cloud_workspace(|last| last.scope == scope && last.workspace_id == *id),
-                _ => self.forget_cloud_workspace(|last| last.scope == scope),
-            }
-            self.evacuate_cloud_workspace(cx);
-            self.prune_cloud_workspaces();
-            self.prune_cloud_workspace_names(cx);
-            cx.notify();
-        }
-        if self.cloud.busy {
-            let receipt = (scope, workspace_id, error);
-            self.cloud.pending_errors.push_back(receipt);
-            return;
-        }
-        let now_ms = self.cloud_now_ms();
-        self.run_cloud(
-            async move |cloud| {
-                Ok(cloud
-                    .on_remote_error(&scope, workspace_id.as_deref(), error, now_ms)
-                    .await?)
-            },
-            |_, (), _| {},
-            cx,
-        );
+        let _ = self.cloud_remote_error_from_origin(scope, None, workspace_id, error, cx);
     }
     pub fn update_cloud_presence(&mut self, bridge: &AwarenessBridge, cx: &mut Context<Self>) {
         let Some(binding) = &mut self.cloud.binding else {
@@ -719,7 +662,7 @@ impl DesktopShellView {
             drop(task);
         }));
     }
-    fn prune_cloud_workspaces(&mut self) {
+    pub(super) fn prune_cloud_workspaces(&mut self) {
         let cloud = &mut self.cloud;
         let access = &cloud.access;
         let scoped = &cloud.workspace_access;

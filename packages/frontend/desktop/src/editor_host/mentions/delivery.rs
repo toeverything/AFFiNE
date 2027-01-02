@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use affine_client::{
-    mention_members::mention_username,
+    mention_members::mention_username_result,
     remote::{CommentDocMode, MentionInput, MentionOutcome},
 };
 use affine_i18n::{Key, collab_mention_access_needed_message};
@@ -12,7 +12,11 @@ use ui::Context;
 use ui_kit::notification::{Notification, NotificationAction};
 
 use super::PendingMention;
-use crate::{DesktopShellView, workbench::notifications::NotificationCallbacks};
+use crate::{
+    DesktopShellView,
+    cloud::{AuthErrorOrigin, RemoteErrorScope},
+    workbench::notifications::NotificationCallbacks,
+};
 
 impl DesktopShellView {
     pub(super) fn offer_inline_mention_invite(
@@ -80,6 +84,13 @@ impl DesktopShellView {
             self.editor_host.mentions.port = Some(port);
             return;
         }
+        let auth_origin = notification
+            .as_ref()
+            .map(|task| self.cloud.auth_origin(&task.scope.account))
+            .or_else(|| {
+                read.as_ref()
+                    .map(|r| self.cloud.auth_origin(&r.scope.account))
+            });
         self.editor_host.mentions.running = true;
         if self.editor_host.mentions.members.publish() {
             self.wake_mention_editors(cx);
@@ -128,7 +139,16 @@ impl DesktopShellView {
                                             "Could not grant document access for the mention: {err}"
                                         );
                                         let _ = shell.update(cx, |view, cx| {
-                                            view.report_inline_invite_failure(&task, cx)
+                                            if let Some(origin) = auth_origin {
+                                                view.forward_cloud_remote_error(
+                                                    &task.scope.account,
+                                                    origin,
+                                                    RemoteErrorScope::SessionOnly,
+                                                    &err,
+                                                    cx,
+                                                );
+                                            }
+                                            view.report_inline_invite_failure(&task, cx);
                                         });
                                         return;
                                     }
@@ -142,39 +162,109 @@ impl DesktopShellView {
                                     }
                                     result = port.mention_user(&task.scope.account, &input).await;
                                 }
-                                _ => {
+                                Err(err) => {
                                     let _ = shell.update(cx, |view, cx| {
-                                        view.report_inline_invite_failure(&task, cx)
+                                        if let Some(origin) = auth_origin {
+                                            view.forward_cloud_remote_error(
+                                                &task.scope.account,
+                                                origin,
+                                                RemoteErrorScope::SessionOnly,
+                                                &err,
+                                                cx,
+                                            );
+                                        }
+                                        view.report_inline_invite_failure(&task, cx);
+                                    });
+                                    return;
+                                }
+                                Ok(MentionOutcome::Unsupported) => {
+                                    let _ = shell.update(cx, |view, cx| {
+                                        view.report_inline_invite_failure(&task, cx);
                                     });
                                     return;
                                 }
                             }
                         }
-                        let can_invite = !task.invite
+                        let can_invite_result = if !task.invite
                             && matches!(result, Ok(MentionOutcome::DocAccessDenied))
                             && shell
                                 .update(cx, |view, cx| view.inline_invite_current(&task, cx))
                                 .unwrap_or(false)
-                            && port.can_manage_doc_users(&task.scope.account, &input).await
-                                == Ok(true);
+                        {
+                            Some(port.can_manage_doc_users(&task.scope.account, &input).await)
+                        } else {
+                            None
+                        };
+                        let can_invite = matches!(can_invite_result, Some(Ok(true)));
+                        if let Some(Err(err)) = can_invite_result {
+                            let _ = shell.update(cx, |view, cx| {
+                                if let Some(origin) = auth_origin {
+                                    view.forward_cloud_remote_error(
+                                        &task.scope.account,
+                                        origin,
+                                        RemoteErrorScope::SessionOnly,
+                                        &err,
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
                         let username = if can_invite
                             && shell
                                 .update(cx, |view, cx| view.inline_invite_current(&task, cx))
                                 .unwrap_or(false)
                         {
-                            mention_username(port.as_mut(), &task.scope, &input.user_id).await
+                            match mention_username_result(
+                                port.as_mut(),
+                                &task.scope,
+                                &input.user_id,
+                            )
+                            .await
+                            {
+                                Ok(name) => name,
+                                Err(err) => {
+                                    let _ = shell.update(cx, |view, cx| {
+                                        if let Some(origin) = auth_origin {
+                                            view.forward_cloud_remote_error(
+                                                &task.scope.account,
+                                                origin,
+                                                RemoteErrorScope::SessionOnly,
+                                                &err,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                    None
+                                }
+                            }
                         } else {
                             None
                         };
                         let _ = shell.update(cx, |view, cx| {
-                            view.finish_inline_mention(task, result, can_invite, username, cx);
+                            view.finish_inline_mention(
+                                task,
+                                auth_origin,
+                                result,
+                                can_invite,
+                                username,
+                                cx,
+                            );
                         });
                     }
                     .await;
                 }
             } else if let Some(read) = read {
-                let result = read.fetch(Some(port.as_mut())).await;
+                let (result, remote_err) = read.fetch_with_error(Some(port.as_mut())).await;
                 let _ = shell.update(cx, |shell, cx| {
+                    if let (Some(err), Some(origin)) = (&remote_err, auth_origin) {
+                        shell.forward_cloud_remote_error(
+                            &read.scope.account,
+                            origin,
+                            RemoteErrorScope::SessionOnly,
+                            err,
+                            cx,
+                        );
+                    }
                     shell.sync_inline_mentions(cx);
                     shell.editor_host.mentions.members.complete(&read, result);
                 });
@@ -203,11 +293,21 @@ impl DesktopShellView {
     fn finish_inline_mention(
         &mut self,
         task: PendingMention,
+        auth_origin: Option<AuthErrorOrigin>,
         outcome: Result<MentionOutcome, affine_client::remote::RemoteError>,
         can_invite: bool,
         username: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if let (Err(err), Some(origin)) = (&outcome, auth_origin) {
+            self.forward_cloud_remote_error(
+                &task.scope.account,
+                origin,
+                RemoteErrorScope::SessionOnly,
+                err,
+                cx,
+            );
+        }
         let sent = matches!(outcome, Ok(MentionOutcome::Sent(_)));
         match self.check_inline_mention(&task, cx) {
             Ok(true) => {}

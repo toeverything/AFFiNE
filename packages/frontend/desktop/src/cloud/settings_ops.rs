@@ -215,36 +215,47 @@ impl DesktopShellView {
         apply: impl FnOnce(&mut DesktopCloudState, Result<T, RemoteError>) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.run_settings_task_with_app(
+        self.run_settings_task_scoped(
             scope,
+            super::RemoteErrorScope::SessionOnly,
             task,
-            move |state, result, _| apply(state, result),
+            move |state, result, _| {
+                let forwarded = result.as_ref().err().cloned();
+                apply(state, result);
+                forwarded
+            },
             cx,
         )
     }
 
-    fn run_settings_task_with_app<T: 'static>(
+    pub(super) fn run_settings_task_scoped<T: 'static>(
         &mut self,
         scope: &AccountScope,
+        target: super::RemoteErrorScope,
         task: SettingsTask<T>,
-        apply: impl FnOnce(&mut DesktopCloudState, Result<T, RemoteError>, &mut App) + 'static,
+        apply: impl FnOnce(
+            &mut DesktopCloudState,
+            Result<T, RemoteError>,
+            &mut App,
+        ) -> Option<RemoteError>
+        + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.cloud_runtime.is_none() || self.cloud.access(scope) != AccountAccess::Active {
             return false;
         }
-        let expected = self.cloud.auth_generation(scope);
+        let expected = self.cloud.auth_origin(scope);
         let scope = scope.clone();
         let task_scope = scope.clone();
         self.run_cloud(
             async move |cloud| Ok(task(cloud, &task_scope).await),
             move |this, result, cx| {
                 if this.cloud.access(&scope) != AccountAccess::Active
-                    || this.cloud.auth_generation(&scope) != expected
+                    || this.cloud.auth_origin(&scope) != expected
                 {
                     this.cloud.settings.forget(&scope);
-                } else {
-                    apply(&mut this.cloud, result, cx);
+                } else if let Some(error) = apply(&mut this.cloud, result, cx) {
+                    this.forward_cloud_remote_error(&scope, expected, target, &error, cx);
                 }
                 cx.notify();
             },
@@ -329,8 +340,9 @@ impl DesktopShellView {
             return;
         }
         let key = scope.clone();
-        let started = self.run_settings_task(
+        let started = self.run_settings_task_scoped(
             &scope,
+            super::RemoteErrorScope::SessionOnly,
             Box::new(move |cloud, scope| {
                 Box::pin(async move {
                     let services = cloud.settings_services(scope)?;
@@ -338,21 +350,26 @@ impl DesktopShellView {
                         .update_user_settings(scope, mail.patch(value))
                         .await?;
                     // The change returns nothing, so the switches read the stored settings back.
-                    // A failed read keeps the changed value that the server accepted.
-                    Ok(services.user_settings(scope).await.ok())
+                    // A failed read keeps the changed value that the server accepted, while auth
+                    // errors still forward to account lifecycle handling.
+                    Ok(services.user_settings(scope).await)
                 })
             }),
-            move |state, result| {
+            move |state, result, _| {
                 let entry = state.settings.notifications.entry(key).or_default();
                 entry.saving = false;
                 match result {
-                    Ok(Some(settings)) => entry.settings = Some(settings),
-                    Ok(None) => {}
+                    Ok(Ok(settings)) => {
+                        entry.settings = Some(settings);
+                        None
+                    }
+                    Ok(Err(read_error)) => Some(read_error),
                     Err(error) => {
                         if let Some(settings) = &mut entry.settings {
                             mail.set(settings, mail.get(&previous));
                         }
-                        entry.error = Some(SettingsError::Remote(error));
+                        entry.error = Some(SettingsError::Remote(error.clone()));
+                        Some(error)
                     }
                 }
             },
@@ -394,8 +411,9 @@ impl DesktopShellView {
             return;
         }
         let key = scope.clone();
-        let started = self.run_settings_task_with_app(
+        let started = self.run_settings_task_scoped(
             &scope,
+            super::RemoteErrorScope::SessionOnly,
             task,
             move |state, result, cx| {
                 if result.is_ok() && !name_change {
@@ -404,8 +422,14 @@ impl DesktopShellView {
                 let entry = state.settings.accounts.entry(key).or_default();
                 entry.profile_busy = false;
                 match result {
-                    Ok(()) => entry.name_saved = name_change,
-                    Err(error) => entry.profile_error = Some(SettingsError::Remote(error)),
+                    Ok(()) => {
+                        entry.name_saved = name_change;
+                        None
+                    }
+                    Err(error) => {
+                        entry.profile_error = Some(SettingsError::Remote(error.clone()));
+                        Some(error)
+                    }
                 }
             },
             cx,
@@ -566,14 +590,14 @@ impl DesktopShellView {
         entry.deleting = true;
         entry.delete_error = None;
         let now_ms = self.cloud_now_ms();
-        let expected = self.cloud.auth_generation(&scope);
+        let expected = self.cloud.auth_origin(&scope);
         let task_scope = scope.clone();
         self.run_cloud(
             async move |cloud| Ok(cloud.delete_account_and_seal(&task_scope, now_ms).await),
             move |this, result, cx| {
                 // A deletion seals the account, so a success needs only the same sign-in. A
                 // failure needs the same active sign-in, or it belongs to no open confirmation.
-                let same_sign_in = this.cloud.auth_generation(&scope) == expected;
+                let same_sign_in = this.cloud.auth_origin(&scope) == expected;
                 let active = this.cloud.access(&scope) == AccountAccess::Active;
                 match result {
                     Ok(()) => {
@@ -585,12 +609,24 @@ impl DesktopShellView {
                     }
                     Err(_) if !same_sign_in || !active => this.cloud.settings.forget(&scope),
                     Err(error) => {
-                        let entry = this.cloud.settings.accounts.entry(scope).or_default();
+                        let entry = this
+                            .cloud
+                            .settings
+                            .accounts
+                            .entry(scope.clone())
+                            .or_default();
                         entry.deleting = false;
-                        entry.delete_error = Some(match error {
+                        entry.delete_error = Some(match &error {
                             RemoteError::OwnsTeamWorkspace => DeleteAccountError::OwnsTeamWorkspace,
-                            error => DeleteAccountError::Failed(SettingsError::Remote(error)),
+                            _ => DeleteAccountError::Failed(SettingsError::Remote(error.clone())),
                         });
+                        this.forward_cloud_remote_error(
+                            &scope,
+                            expected,
+                            super::RemoteErrorScope::SessionOnly,
+                            &error,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();

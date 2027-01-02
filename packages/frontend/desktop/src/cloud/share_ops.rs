@@ -125,6 +125,7 @@ impl DesktopShellView {
         let Some(mut port) = self.collab_runtime.publication.take() else {
             return;
         };
+        let auth_origin = self.cloud.auth_origin(&target.scope);
         self.collab.pending_share_load = false;
         self.collab.share.busy = true;
         cx.spawn(async move |shell, cx| {
@@ -132,7 +133,7 @@ impl DesktopShellView {
                 .get_doc_share_state(&target.scope, &target.workspace_id, &target.doc_id)
                 .await;
             let _ = shell.update(cx, |this, cx| {
-                this.finish_share_request(port, &target, false, result, cx);
+                this.finish_share_request(port, &target, auth_origin, false, result, cx);
             });
         })
         .detach();
@@ -145,6 +146,7 @@ impl DesktopShellView {
         &mut self,
         port: Box<dyn DocPublicationPort>,
         target: &ShareTarget,
+        auth_origin: super::AuthErrorOrigin,
         write: bool,
         result: Result<DocShareState, RemoteError>,
         cx: &mut Context<Self>,
@@ -159,6 +161,15 @@ impl DesktopShellView {
             && (shown || write)
         {
             self.keep_confirmed_publication(target, state.public);
+        }
+        if let Err(error) = &result {
+            self.forward_cloud_remote_error(
+                &target.scope,
+                auth_origin,
+                super::RemoteErrorScope::SessionOnly,
+                error,
+                cx,
+            );
         }
         if shown {
             let share = &mut self.collab.share;
@@ -224,6 +235,7 @@ impl DesktopShellView {
         let Some((target, current, mut port)) = self.begin_share_write() else {
             return false;
         };
+        let auth_origin = self.cloud.auth_origin(&target.scope);
         self.collab.share.copied_public = false;
         cx.notify();
 
@@ -237,7 +249,7 @@ impl DesktopShellView {
                 port.publish_doc(scope, workspace_id, doc_id, mode).await
             };
             let _ = shell.update(cx, |this, cx| {
-                this.finish_share_request(port, &target, true, result, cx);
+                this.finish_share_request(port, &target, auth_origin, true, result, cx);
             });
         })
         .detach();
@@ -267,6 +279,7 @@ impl DesktopShellView {
         let Some((target, _, mut port)) = self.begin_share_write() else {
             return false;
         };
+        let auth_origin = self.cloud.auth_origin(&target.scope);
         cx.notify();
 
         cx.spawn(async move |shell, cx| {
@@ -274,7 +287,7 @@ impl DesktopShellView {
                 .publish_doc(&target.scope, &target.workspace_id, &target.doc_id, mode)
                 .await;
             let _ = shell.update(cx, |this, cx| {
-                this.finish_share_request(port, &target, true, result, cx);
+                this.finish_share_request(port, &target, auth_origin, true, result, cx);
             });
         })
         .detach();

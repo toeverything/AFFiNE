@@ -26,8 +26,15 @@ impl DesktopShellView {
             .active_cloud_binding(&self.state.store.active_workspace().id)
         {
             use affine_client::auth::AccountAccess as Access;
-            let blocked =
-                |a: &Access| matches!(a, Access::Sealed | Access::SignedOut | Access::VaultLocked);
+            let blocked = |a: &Access| {
+                matches!(
+                    a,
+                    Access::Sealed
+                        | Access::SignedOut
+                        | Access::VaultLocked
+                        | Access::ReauthRequired
+                )
+            };
             if self
                 .cloud
                 .workspace_access
@@ -66,13 +73,24 @@ impl DesktopShellView {
         let Some(mut port) = self.collab_runtime.comments.take() else {
             return;
         };
+        let auth_origin = self.cloud.auth_origin(&scope);
         self.cloud.comments.permissions_inflight = true;
         cx.spawn(async move |shell, cx| {
             let res = port.comment_permissions(&scope, &target).await;
             let perm_state = CommentPermissionsState::from_result(res.as_ref().copied());
+            let perm_error = res.err();
             let _ = shell.update(cx, |this, cx| {
                 this.collab_runtime.comments.get_or_insert(port);
                 this.cloud.comments.permissions_inflight = false;
+                if let Some(error) = perm_error {
+                    this.forward_cloud_remote_error(
+                        &scope,
+                        auth_origin,
+                        super::RemoteErrorScope::SessionOnly,
+                        &error,
+                        cx,
+                    );
+                }
                 if epoch == this.cloud.auth_generations.get(&scope).copied()
                     && this.comment_key(&target.doc_id).as_ref()
                         == Some(&(scope.clone(), target.clone()))
