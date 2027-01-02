@@ -143,12 +143,7 @@ impl PlaygroundView {
             format: Some(attrs),
         });
         let commit = page.apply_text_delta(&block_id, prop_key, &delta, now)?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        page.stop_capturing()?;
+        super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
         self.editor.selection = Some(DocumentSelection {
             anchor: DocPoint::new(&block_id, from),
             focus: DocPoint::new(&block_id, from + new_len),
@@ -215,12 +210,7 @@ impl PlaygroundView {
             )])),
         });
         let commit = page.apply_text_delta(&block_id, prop_key, &delta, now)?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        page.stop_capturing()?;
+        super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
         self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(&block_id, from + 1)));
         self.editor.last_typing = None;
         self.did_edit(commit, Some(&block_id), window, cx);
@@ -548,11 +538,7 @@ impl PlaygroundView {
             }
             Ok(())
         })?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        super::view_edits::attach_undo_selection(page, commit.is_some(), before)?;
         self.editor.last_typing = None;
         if let Some(selection) = self.editor.selection.as_mut().filter(|_| callout) {
             for point in [&mut selection.anchor, &mut selection.focus] {
@@ -630,12 +616,7 @@ impl PlaygroundView {
             .map(|id| (id.as_str(), "prop:textAlign", value.clone()))
             .collect();
         let commit = page.format_text_and_props(&props, &[], now)?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        page.stop_capturing()?;
+        super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
         self.editor.last_typing = None;
         // Children can inherit the alignment, so the whole page needs a new layout.
         self.did_edit(commit, None, window, cx);
@@ -683,12 +664,7 @@ impl PlaygroundView {
                 )
                 .ok()
                 .flatten();
-            if c.is_some()
-                && let Some(before) = before
-            {
-                let _ = page.set_undo_selection_snapshot(before);
-            }
-            let _ = page.stop_capturing();
+            let _ = super::view_edits::finish_undo_step(page, c.is_some(), before);
             c
         });
         if commit.is_some() {
@@ -755,12 +731,7 @@ impl PlaygroundView {
                 )
                 .ok()
                 .flatten();
-            if commit.is_some()
-                && let Some(before) = before
-            {
-                let _ = page.set_undo_selection_snapshot(before);
-            }
-            let _ = page.stop_capturing();
+            let _ = super::view_edits::finish_undo_step(page, commit.is_some(), before);
             commit
         });
         if commit.is_some() {

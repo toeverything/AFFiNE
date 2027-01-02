@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod awareness;
+pub mod civil_date;
 pub mod comment;
 pub mod crdt_v1;
 pub mod fractional_index;

@@ -1,22 +1,21 @@
 //! Monomorphization-lean stable sorting and `BTreeMap` collection helpers.
 //!
-//! Rust's `slice::sort_by` and `BTreeMap::from_iter` instantiate a full `driftsort` for each
-//! unique `(T, F)` or `(K, V, Iter)` type. Routing calls through one non-generic `usize` index
-//! `driftsort` and loop-based `BTreeMap::insert` preserves exact stability and last-write-wins
-//! semantics with zero `unsafe` code.
+//! Native targets use zero-allocation `slice::sort` / `slice::sort_by` directly, while
+//! WebAssembly routes through `blocksuite_playground_doc::wasm_sort`'s shared index sort
+//! to avoid per-type `driftsort` monomorphization bloat.
 
 use std::{cmp::Ordering, collections::BTreeMap};
 
-/// Stable in-place sort backed by a single non-generic index `driftsort`.
+/// Stable in-place sort (zero-alloc on native, shared index sort on `wasm32`).
 #[inline]
-pub fn sort_slice_by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
-    sort_slice_by_dyn(slice, &mut cmp);
+pub fn sort_slice_by<T>(slice: &mut [T], cmp: impl FnMut(&T, &T) -> Ordering) {
+    blocksuite_playground_doc::wasm_sort::sort_by(slice, cmp);
 }
 
-/// Stable in-place sort for `Ord` elements backed by the shared index `driftsort`.
+/// Stable in-place sort for `Ord` elements (zero-alloc on native, shared index sort on `wasm32`).
 #[inline]
 pub fn sort_slice<T: Ord>(slice: &mut [T]) {
-    sort_slice_by_dyn(slice, &mut Ord::cmp);
+    blocksuite_playground_doc::wasm_sort::sort(slice);
 }
 
 /// Collect `(K, V)` pairs into a `BTreeMap` via `insert`, avoiding `BTreeMap::from_iter`'s
@@ -32,67 +31,6 @@ pub fn collect_btree_map<K: Ord, V>(iter: impl IntoIterator<Item = (K, V)>) -> B
         map.insert(k, v);
     }
     map
-}
-
-const SMALL_SORT_STACK_LEN: usize = 16;
-
-#[inline(never)]
-fn sort_slice_by_dyn<T>(slice: &mut [T], cmp: &mut dyn FnMut(&T, &T) -> Ordering) {
-    let n = slice.len();
-    if n <= 1 {
-        return;
-    }
-    if n == 2 {
-        if cmp(&slice[0], &slice[1]) == Ordering::Greater {
-            slice.swap(0, 1);
-        }
-        return;
-    }
-    let mut stack = [0usize; SMALL_SORT_STACK_LEN];
-    let mut heap;
-    let order: &mut [usize] = if n <= SMALL_SORT_STACK_LEN {
-        let buf = &mut stack[..n];
-        sort_small_indices(buf, &mut |a, b| cmp(&slice[a], &slice[b]));
-        buf
-    } else {
-        heap = sort_indices(n, &mut |a, b| cmp(&slice[a], &slice[b]));
-        &mut heap
-    };
-    for i in 0..n {
-        let mut cur = i;
-        loop {
-            let next = order[cur];
-            order[cur] = cur;
-            if next == i {
-                break;
-            }
-            slice.swap(cur, next);
-            cur = next;
-        }
-    }
-}
-
-#[inline(never)]
-fn sort_small_indices(order: &mut [usize], cmp: &mut dyn FnMut(usize, usize) -> Ordering) {
-    for (i, slot) in order.iter_mut().enumerate() {
-        *slot = i;
-    }
-    for i in 1..order.len() {
-        let key = order[i];
-        let mut j = i;
-        while j > 0 && cmp(order[j - 1], key) == Ordering::Greater {
-            order[j] = order[j - 1];
-            j -= 1;
-        }
-        order[j] = key;
-    }
-}
-
-#[inline(never)]
-fn sort_indices(n: usize, cmp: &mut dyn FnMut(usize, usize) -> Ordering) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| cmp(a, b));
-    order
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ use crate::{
 use super::{
     BlockFormatCache, BlockMenuAction, EquationTarget, FormatCache, FormatMoreAction,
     LayoutCacheKey, LinkedDocSource, MarkState, OverlayEvent, SelectedBlockText, SelectionFormat,
-    SelectionFormatKind, link_spans_in_range, marks_in_range, view_link_popup,
+    SelectionFormatKind, link_spans_in_range, marks_in_range, view_edits, view_link_popup,
 };
 
 pub(super) fn slice_utf16(text: &str, start: usize, end: usize) -> String {

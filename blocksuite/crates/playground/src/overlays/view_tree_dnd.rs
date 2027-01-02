@@ -106,12 +106,7 @@ impl PlaygroundView {
                 now,
             )?
         };
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        page.stop_capturing()?;
+        super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
         self.editor.last_typing = None;
         self.did_edit(commit, None, window, cx);
         self.select_document_range(
@@ -373,12 +368,7 @@ impl PlaygroundView {
                 Ok(())
             })?
         };
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        page.stop_capturing()?;
+        super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
         self.editor.last_typing = None;
         let had_local_collapse = self.flow.local_collapsed.remove(parent_id);
         if had_local_collapse {

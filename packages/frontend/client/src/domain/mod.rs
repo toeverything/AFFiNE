@@ -66,32 +66,14 @@ pub struct CivilDate(i32);
 
 impl CivilDate {
     pub fn from_ymd(year: i32, month: u32, day: u32) -> Option<Self> {
-        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-        let days = [
-            31,
-            if leap { 29 } else { 28 },
-            31,
-            30,
-            31,
-            30,
-            31,
-            31,
-            30,
-            31,
-            30,
-            31,
-        ];
-        if !(1..=12).contains(&month) || day == 0 || day > days[month as usize - 1] {
+        let max_day = blocksuite_playground_doc::civil_date::days_in_month(i64::from(year), month);
+        if max_day == 0 || day == 0 || day > max_day {
             return None;
         }
-        // Days from civil, after Howard Hinnant.
-        let year = if month <= 2 { year - 1 } else { year };
-        let era = year.div_euclid(400);
-        let year_of_era = year - era * 400;
-        let month_index = (month as i32 + 9) % 12;
-        let day_of_year = (153 * month_index + 2) / 5 + day as i32 - 1;
-        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-        Some(Self(era * 146_097 + day_of_era - 719_468))
+        Some(Self(
+            blocksuite_playground_doc::civil_date::days_from_civil(i64::from(year), month, day)
+                as i32,
+        ))
     }
 
     /// Parse `YYYY-MM-DD`.
@@ -114,20 +96,9 @@ impl CivilDate {
     }
 
     pub fn ymd(self) -> (i32, u32, u32) {
-        let days = self.0 + 719_468;
-        let era = days.div_euclid(146_097);
-        let day_of_era = days - era * 146_097;
-        let year_of_era =
-            (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-        let month_index = (5 * day_of_year + 2) / 153;
-        let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
-        let month = if month_index < 10 {
-            month_index + 3
-        } else {
-            month_index - 9
-        } as u32;
-        (year_of_era + era * 400 + i32::from(month <= 2), month, day)
+        let (year, month, day) =
+            blocksuite_playground_doc::civil_date::civil_from_days(i64::from(self.0));
+        (year as i32, month, day)
     }
 
     pub fn add_days(self, days: i32) -> Self {

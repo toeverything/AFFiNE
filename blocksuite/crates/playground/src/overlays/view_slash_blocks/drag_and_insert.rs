@@ -338,12 +338,7 @@ impl PlaygroundView {
             }
             Ok(())
         })?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
-        page.stop_capturing()?;
+        super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
         self.editor.last_typing = None;
         let focused_fresh = if let Some(fresh_id) = focus_source_id.and_then(|src| id_map.get(src))
         {
@@ -384,12 +379,7 @@ impl PlaygroundView {
             let page = self.page_mut()?;
             page.stop_capturing()?;
             let commit = page.remove_text(block_id, "prop:text", slash, len, now)?;
-            if commit.is_some()
-                && let Some(before) = before
-            {
-                page.set_undo_selection_snapshot(before)?;
-            }
-            page.stop_capturing()?;
+            super::view_edits::finish_undo_step(page, commit.is_some(), before)?;
             self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(block_id, slash)));
             self.editor.last_typing = None;
             self.did_edit(commit, Some(block_id), window, cx);
@@ -466,11 +456,7 @@ impl PlaygroundView {
             }
             Ok(())
         })?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        super::view_edits::attach_undo_selection(page, commit.is_some(), before)?;
         if remaining_empty {
             self.editor.selection = None;
         }

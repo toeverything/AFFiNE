@@ -157,11 +157,7 @@ impl PlaygroundView {
                 now,
             )?,
         };
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        attach_undo_selection(page, commit.is_some(), before)?;
         let (SlashPlan::Convert { caret }
         | SlashPlan::Insert { caret }
         | SlashPlan::Divider { caret, .. }) = plan;
@@ -232,11 +228,7 @@ impl PlaygroundView {
         let page = self.page_mut()?;
         page.stop_capturing()?;
         let commit = page.apply_text_delta(block_id, "prop:text", &delta, now)?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        attach_undo_selection(page, commit.is_some(), before)?;
         self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(
             block_id,
             offset + 1,
@@ -280,11 +272,7 @@ impl PlaygroundView {
         let page = self.page_mut()?;
         page.stop_capturing()?;
         let commit = page.apply_text_delta(block_id, "prop:text", &delta, now)?;
-        if commit.is_some()
-            && let Some(before) = before
-        {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        attach_undo_selection(page, commit.is_some(), before)?;
         self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(
             block_id,
             offset + inserted_u16,
@@ -317,9 +305,7 @@ impl PlaygroundView {
         let Some(commit) = page.apply_text_delta(block_id, "prop:text", &delta, now)? else {
             return Ok(false);
         };
-        if let Some(before) = before {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        attach_undo_selection(page, true, before)?;
         self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(
             block_id,
             offset + inserted_u16,

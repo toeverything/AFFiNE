@@ -354,16 +354,6 @@ fn iso_date_starts_with(days: i64, query_ascii: &[u8]) -> bool {
     starts_with_ignore_ascii_case(buf.as_bytes(), query_ascii)
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
 fn parse_explicit_iso_date_ymd(raw: &str) -> Option<(i32, u32, u32)> {
     let mut parts = raw.split('-');
     let y: i32 = parts.next()?.parse().ok()?;
@@ -373,7 +363,7 @@ fn parse_explicit_iso_date_ymd(raw: &str) -> Option<(i32, u32, u32)> {
         || !(1900..=2999).contains(&y)
         || !(1..=12).contains(&m)
         || d < 1
-        || d > days_in_month(y, m)
+        || d > blocksuite_playground_doc::civil_date::days_in_month(i64::from(y), m)
     {
         return None;
     }

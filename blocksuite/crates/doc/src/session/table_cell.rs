@@ -377,29 +377,16 @@ impl PageDocSession {
         Ok((target, value))
     }
 
-    /// Insert a new row after `after_row_id` (or at the end when `None`) in one atomic undo step,
-    /// preserving the table block's existing storage format (nested `Y.Map` vs flat dotted keys).
-    pub fn insert_table_row(
+    pub(super) fn write_inserted_table_row(
         &mut self,
         block_id: &str,
-        after_row_id: Option<&str>,
         new_row_id: &str,
+        prev_order: Option<&str>,
+        next_order: Option<&str>,
+        col_ids: Vec<String>,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
-        let Some(table) = self.read_table_block(block_id)? else {
-            return Ok(None);
-        };
-        self.validate_table_axis_id(block_id, &table, true, new_row_id)?;
-        let (prev_order, next_order) =
-            match after_row_id.and_then(|id| table.rows.iter().position(|r| r.row_id == id)) {
-                Some(idx) => (
-                    Some(table.rows[idx].order.as_str()),
-                    table.rows.get(idx + 1).map(|r| r.order.as_str()),
-                ),
-                None => (table.rows.last().map(|r| r.order.as_str()), None),
-            };
         let order = self.next_jittered_order_key(prev_order, next_order)?;
-        let col_ids: Vec<String> = table.columns.iter().map(|c| c.column_id.clone()).collect();
         let (rows_nested, _, cells_nested) = self.table_nested_map_targets(block_id)?;
         let bid = block_id.to_string();
         let rid = new_row_id.to_string();
@@ -451,46 +438,16 @@ impl PageDocSession {
         })
     }
 
-    /// Delete `row_id` and its cells in one atomic undo step. No-op if the table has `<= 1` row.
-    pub fn delete_table_row(
+    pub(super) fn write_inserted_table_column(
         &mut self,
         block_id: &str,
-        row_id: &str,
-        now_ms: u64,
-    ) -> DocResult<PageCommit> {
-        let Some(table) = self.read_table_block(block_id)? else {
-            return Ok(None);
-        };
-        if table.rows.len() <= 1 || !table.rows.iter().any(|r| r.row_id == row_id) {
-            return Ok(None);
-        }
-        self.remove_table_axes(block_id, [row_id].into(), Default::default(), now_ms)
-    }
-
-    /// Insert a new column after `after_col_id` (or at the end when `None`) in one atomic undo
-    /// step, preserving the table block's existing storage format (nested `Y.Map` vs flat keys).
-    pub fn insert_table_column(
-        &mut self,
-        block_id: &str,
-        after_col_id: Option<&str>,
         new_col_id: &str,
+        prev_order: Option<&str>,
+        next_order: Option<&str>,
+        row_ids: Vec<String>,
         now_ms: u64,
     ) -> DocResult<PageCommit> {
-        let Some(table) = self.read_table_block(block_id)? else {
-            return Ok(None);
-        };
-        self.validate_table_axis_id(block_id, &table, false, new_col_id)?;
-        let (prev_order, next_order) = match after_col_id
-            .and_then(|id| table.columns.iter().position(|c| c.column_id == id))
-        {
-            Some(idx) => (
-                Some(table.columns[idx].order.as_str()),
-                table.columns.get(idx + 1).map(|c| c.order.as_str()),
-            ),
-            None => (table.columns.last().map(|c| c.order.as_str()), None),
-        };
         let order = self.next_jittered_order_key(prev_order, next_order)?;
-        let row_ids: Vec<String> = table.rows.iter().map(|r| r.row_id.clone()).collect();
         let (_, cols_nested, cells_nested) = self.table_nested_map_targets(block_id)?;
         let bid = block_id.to_string();
         let cid = new_col_id.to_string();
@@ -540,6 +497,77 @@ impl PageDocSession {
             }
             Ok(())
         })
+    }
+
+    /// Insert a new row after `after_row_id` (or at the end when `None`) in one atomic undo step,
+    /// preserving the table block's existing storage format (nested `Y.Map` vs flat dotted keys).
+    pub fn insert_table_row(
+        &mut self,
+        block_id: &str,
+        after_row_id: Option<&str>,
+        new_row_id: &str,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        let Some(table) = self.read_table_block(block_id)? else {
+            return Ok(None);
+        };
+        self.validate_table_axis_id(block_id, &table, true, new_row_id)?;
+        let (prev_order, next_order) =
+            match after_row_id.and_then(|id| table.rows.iter().position(|r| r.row_id == id)) {
+                Some(idx) => (
+                    Some(table.rows[idx].order.as_str()),
+                    table.rows.get(idx + 1).map(|r| r.order.as_str()),
+                ),
+                None => (table.rows.last().map(|r| r.order.as_str()), None),
+            };
+        let col_ids = table.columns.iter().map(|c| c.column_id.clone()).collect();
+        self.write_inserted_table_row(
+            block_id, new_row_id, prev_order, next_order, col_ids, now_ms,
+        )
+    }
+
+    /// Delete `row_id` and its cells in one atomic undo step. No-op if the table has `<= 1` row.
+    pub fn delete_table_row(
+        &mut self,
+        block_id: &str,
+        row_id: &str,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        let Some(table) = self.read_table_block(block_id)? else {
+            return Ok(None);
+        };
+        if table.rows.len() <= 1 || !table.rows.iter().any(|r| r.row_id == row_id) {
+            return Ok(None);
+        }
+        self.remove_table_axes(block_id, [row_id].into(), Default::default(), now_ms)
+    }
+
+    /// Insert a new column after `after_col_id` (or at the end when `None`) in one atomic undo
+    /// step, preserving the table block's existing storage format (nested `Y.Map` vs flat keys).
+    pub fn insert_table_column(
+        &mut self,
+        block_id: &str,
+        after_col_id: Option<&str>,
+        new_col_id: &str,
+        now_ms: u64,
+    ) -> DocResult<PageCommit> {
+        let Some(table) = self.read_table_block(block_id)? else {
+            return Ok(None);
+        };
+        self.validate_table_axis_id(block_id, &table, false, new_col_id)?;
+        let (prev_order, next_order) = match after_col_id
+            .and_then(|id| table.columns.iter().position(|c| c.column_id == id))
+        {
+            Some(idx) => (
+                Some(table.columns[idx].order.as_str()),
+                table.columns.get(idx + 1).map(|c| c.order.as_str()),
+            ),
+            None => (table.columns.last().map(|c| c.order.as_str()), None),
+        };
+        let row_ids = table.rows.iter().map(|r| r.row_id.clone()).collect();
+        self.write_inserted_table_column(
+            block_id, new_col_id, prev_order, next_order, row_ids, now_ms,
+        )
     }
 
     /// Delete `column_id` and its cells in one atomic undo step. No-op if the table has `<= 1` column.

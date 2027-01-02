@@ -18,6 +18,26 @@ pub(super) use crate::{
 
 pub(super) use super::*;
 
+pub(in crate::overlays) fn attach_undo_selection(
+    page: &mut PageDocSession,
+    committed: bool,
+    before: Option<SelectionSnapshot>,
+) -> DocResult {
+    if committed && let Some(before) = before {
+        page.set_undo_selection_snapshot(before)?;
+    }
+    Ok(())
+}
+
+pub(in crate::overlays) fn finish_undo_step(
+    page: &mut PageDocSession,
+    committed: bool,
+    before: Option<SelectionSnapshot>,
+) -> DocResult {
+    attach_undo_selection(page, committed, before)?;
+    page.stop_capturing()
+}
+
 pub(super) fn is_inline_latex_at(page: &PageDocSession, block_id: &str, utf16_offset: u64) -> bool {
     let Ok((rich, _)) = page.read_editable_text(block_id) else {
         return false;
@@ -253,12 +273,7 @@ impl PlaygroundView {
                         (c, Some(block_id.as_str()))
                     }
                 };
-                if commit.is_some()
-                    && let Some(before) = before
-                {
-                    page.set_undo_selection_snapshot(before)?;
-                }
-                page.stop_capturing()?;
+                finish_undo_step(page, commit.is_some(), before)?;
                 if let EquationTarget::Inline {
                     block_id,
                     utf16_offset,
@@ -303,12 +318,7 @@ impl PlaygroundView {
                 let page = self.page_mut()?;
                 page.stop_capturing()?;
                 let commit = page.set_block_prop(&block_id, "prop:icon", value, now)?;
-                if commit.is_some()
-                    && let Some(before) = before
-                {
-                    page.set_undo_selection_snapshot(before)?;
-                }
-                page.stop_capturing()?;
+                finish_undo_step(page, commit.is_some(), before)?;
                 self.editor.last_typing = None;
                 self.did_edit(commit, None, window, cx);
                 self.editor.reveal = false;
@@ -346,12 +356,7 @@ impl PlaygroundView {
                     )]),
                     now,
                 )?;
-                if commit.is_some()
-                    && let Some(before) = before
-                {
-                    page.set_undo_selection_snapshot(before)?;
-                }
-                page.stop_capturing()?;
+                finish_undo_step(page, commit.is_some(), before)?;
                 self.editor.last_typing = None;
                 self.did_edit(commit, Some(&block_id), window, cx);
                 Ok(())
@@ -374,12 +379,7 @@ impl PlaygroundView {
                 // A block control is its own undo step, never merged into typing.
                 page.stop_capturing()?;
                 let commit = page.set_block_prop(&block_id, key, SessionValue::Any(value), now)?;
-                if commit.is_some()
-                    && let Some(before) = before
-                {
-                    page.set_undo_selection_snapshot(before)?;
-                }
-                page.stop_capturing()?;
+                finish_undo_step(page, commit.is_some(), before)?;
                 self.editor.last_typing = None;
                 self.did_edit(commit, None, window, cx);
                 // The page stays where it is; the caret may be far from the control.
@@ -484,9 +484,7 @@ impl PlaygroundView {
             );
         }
         let commit = page.format_text_and_props(&props, &formats, now)?;
-        if commit.is_some() {
-            page.set_undo_selection_snapshot(before)?;
-        }
+        attach_undo_selection(page, commit.is_some(), Some(before))?;
         self.editor.last_typing = None;
         // Children can inherit an alignment, so an alignment needs a new layout of the page.
         let dirty = (align.is_none())

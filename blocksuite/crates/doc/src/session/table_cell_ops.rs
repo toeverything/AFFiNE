@@ -118,57 +118,10 @@ impl PageDocSession {
             }
             None => (None, table.rows.first().map(|r| r.order.as_str())),
         };
-        let order = self.next_jittered_order_key(prev_order, next_order)?;
-        let col_ids: Vec<String> = table.columns.iter().map(|c| c.column_id.clone()).collect();
-        let (rows_nested, _, cells_nested) = self.table_nested_map_targets(block_id)?;
-        let bid = block_id.to_string();
-        let rid = new_row_id.to_string();
-        self.structural_edit(now_ms, move |page| {
-            let block_target = TypeTarget::Path(TypePath::root("blocks").key(&bid));
-            if let Some(rows_target) = &rows_nested {
-                page.session.map_set(
-                    rows_target,
-                    rid.clone(),
-                    SessionValue::Map(vec![
-                        (
-                            "rowId".to_string(),
-                            SessionValue::Any(Any::String(rid.clone())),
-                        ),
-                        ("order".to_string(), SessionValue::Any(Any::String(order))),
-                    ]),
-                )?;
-            } else {
-                page.session.map_set(
-                    &block_target,
-                    format!("prop:rows.{rid}.rowId"),
-                    SessionValue::Any(Any::String(rid.clone())),
-                )?;
-                page.session.map_set(
-                    &block_target,
-                    format!("prop:rows.{rid}.order"),
-                    SessionValue::Any(Any::String(order)),
-                )?;
-            }
-            for cid in &col_ids {
-                if let Some(cells_target) = &cells_nested {
-                    page.session.map_set(
-                        cells_target,
-                        format!("{rid}:{cid}"),
-                        SessionValue::Map(vec![(
-                            "text".to_string(),
-                            SessionValue::Text(Vec::new()),
-                        )]),
-                    )?;
-                } else {
-                    page.session.map_set(
-                        &block_target,
-                        format!("prop:cells.{rid}:{cid}.text"),
-                        SessionValue::Text(Vec::new()),
-                    )?;
-                }
-            }
-            Ok(())
-        })
+        let col_ids = table.columns.iter().map(|c| c.column_id.clone()).collect();
+        self.write_inserted_table_row(
+            block_id, new_row_id, prev_order, next_order, col_ids, now_ms,
+        )
     }
 
     /// Insert a new column immediately BEFORE `before_col_id` (or at the start when `None`),
@@ -204,57 +157,10 @@ impl PageDocSession {
             }
             None => (None, table.columns.first().map(|c| c.order.as_str())),
         };
-        let order = self.next_jittered_order_key(prev_order, next_order)?;
-        let row_ids: Vec<String> = table.rows.iter().map(|r| r.row_id.clone()).collect();
-        let (_, cols_nested, cells_nested) = self.table_nested_map_targets(block_id)?;
-        let bid = block_id.to_string();
-        let cid = new_col_id.to_string();
-        self.structural_edit(now_ms, move |page| {
-            let block_target = TypeTarget::Path(TypePath::root("blocks").key(&bid));
-            if let Some(cols_target) = &cols_nested {
-                page.session.map_set(
-                    cols_target,
-                    cid.clone(),
-                    SessionValue::Map(vec![
-                        (
-                            "columnId".to_string(),
-                            SessionValue::Any(Any::String(cid.clone())),
-                        ),
-                        ("order".to_string(), SessionValue::Any(Any::String(order))),
-                    ]),
-                )?;
-            } else {
-                page.session.map_set(
-                    &block_target,
-                    format!("prop:columns.{cid}.columnId"),
-                    SessionValue::Any(Any::String(cid.clone())),
-                )?;
-                page.session.map_set(
-                    &block_target,
-                    format!("prop:columns.{cid}.order"),
-                    SessionValue::Any(Any::String(order)),
-                )?;
-            }
-            for rid in &row_ids {
-                if let Some(cells_target) = &cells_nested {
-                    page.session.map_set(
-                        cells_target,
-                        format!("{rid}:{cid}"),
-                        SessionValue::Map(vec![(
-                            "text".to_string(),
-                            SessionValue::Text(Vec::new()),
-                        )]),
-                    )?;
-                } else {
-                    page.session.map_set(
-                        &block_target,
-                        format!("prop:cells.{rid}:{cid}.text"),
-                        SessionValue::Text(Vec::new()),
-                    )?;
-                }
-            }
-            Ok(())
-        })
+        let row_ids = table.rows.iter().map(|r| r.row_id.clone()).collect();
+        self.write_inserted_table_column(
+            block_id, new_col_id, prev_order, next_order, row_ids, now_ms,
+        )
     }
 
     /// Update the explicit width (`>= 60.0`) of `column_id` in one atomic undo step.
