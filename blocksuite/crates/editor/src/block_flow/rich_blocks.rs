@@ -118,7 +118,7 @@ impl FlowPass<'_> {
         text: &str,
         background_color: Option<&str>,
         node: &blocksuite_playground_doc::read::BlockNode,
-        first_child_heading_level: Option<u8>,
+        first_child_heading_kind: Option<blocksuite_playground_doc::schema::ParagraphType>,
         width: f32,
     ) -> BlockBody {
         let fill = semantic_callout_background(background_color, self.input.theme);
@@ -127,13 +127,17 @@ impl FlowPass<'_> {
         let has_icon = !icon_trimmed.is_empty();
         let icon_prim = if has_icon {
             let icon_x = mirror_x_in_width(CALLOUT_PAD_X, CALLOUT_ICON_SLOT, width, self.direction);
-            // Shift emoji down to match first-line heading baseline when first child is H1–H3.
-            let heading_shift = match first_child_heading_level {
-                Some(1) => 8.0,
-                Some(2) => 5.0,
-                Some(3) => 3.0,
-                _ => 0.0,
-            };
+            // Vertically center the 24 px icon slot against the first line of an H1 to H6 child
+            // heading (`callout-block.ts:75-102`).
+            let heading_shift = first_child_heading_kind.map_or(0.0, |kind| {
+                let first_line_h = self.input.typography.as_ref().map_or_else(
+                    || super::paragraph_spec(kind).line_height,
+                    |typography| typography.paragraph_spec(kind).line_height,
+                );
+                ((first_line_h - CALLOUT_ICON_SLOT) * 0.5)
+                    .clamp(-CALLOUT_PAD_Y, f32::MAX)
+                    .round()
+            });
             let icon_y = CALLOUT_PAD_Y + heading_shift;
             let glyph = node.props.get("prop:icon").filter(|value| {
                 value.get("type").and_then(serde_json::Value::as_str) == Some("affine-icon")
@@ -450,13 +454,21 @@ impl FlowPass<'_> {
                 text,
                 background_color,
             } => {
+                use blocksuite_playground_doc::schema::ParagraphType;
                 let first_heading = node.children.first().and_then(|c| match &c.content {
-                    BlockContent::Paragraph { kind, .. } => match kind {
-                        blocksuite_playground_doc::schema::ParagraphType::H1 => Some(1),
-                        blocksuite_playground_doc::schema::ParagraphType::H2 => Some(2),
-                        blocksuite_playground_doc::schema::ParagraphType::H3 => Some(3),
-                        _ => None,
-                    },
+                    BlockContent::Paragraph { kind, .. }
+                        if matches!(
+                            kind,
+                            ParagraphType::H1
+                                | ParagraphType::H2
+                                | ParagraphType::H3
+                                | ParagraphType::H4
+                                | ParagraphType::H5
+                                | ParagraphType::H6
+                        ) =>
+                    {
+                        Some(*kind)
+                    }
                     _ => None,
                 });
                 self.callout_body(
@@ -540,5 +552,344 @@ impl FlowPass<'_> {
             }
             _ => self.unknown_body(&node.flavour, &node.id, width),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use blocksuite_playground_doc::{
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+    use super::{CALLOUT_CONTENT_GAP, CALLOUT_ICON_SLOT, CALLOUT_PAD_X, CALLOUT_PAD_Y};
+    use crate::block_flow::{
+        BlockFlow, EditorFontStyle, EditorTypography, FlowInput, FormFactor, Prim, paragraph_spec,
+    };
+    use crate::theme::PlaygroundTheme;
+
+    #[test]
+    fn callout_emoji_vertical_center_matches_first_child_heading_levels_and_rtl_layout() {
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+        let page_titles = BTreeMap::new();
+        let images = HashMap::new();
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                // 1. Vertical centering across Text and H1..=H6.
+                for kind in [
+                    ParagraphType::Text,
+                    ParagraphType::H1,
+                    ParagraphType::H2,
+                    ParagraphType::H3,
+                    ParagraphType::H4,
+                    ParagraphType::H5,
+                    ParagraphType::H6,
+                ] {
+                    let mut page = PageDocSession::new("callout-align", 1).unwrap();
+                    page.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: String::new(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block("note", BlockSpec::Note { xywh: None }, Some("root"), None, 1)
+                        .unwrap();
+                    page.add_block(
+                        "callout",
+                        BlockSpec::Callout {
+                            icon: "\u{1F4A1}".into(),
+                            background_color: Some("blue".into()),
+                        },
+                        Some("note"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "child",
+                        BlockSpec::Paragraph {
+                            paragraph_type: kind,
+                            text: "Callout first line".into(),
+                        },
+                        Some("callout"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    let snapshot = page.read_page_snapshot().unwrap();
+                    let input = FlowInput {
+                        typography: Default::default(),
+                        snapshot: &snapshot,
+                        width: 600.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &page_titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 0,
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let layout = BlockFlow::new().layout(&input, window);
+                    let callout = layout.block("callout").unwrap();
+                    let child = layout.block("child").unwrap();
+                    let icon_y = callout
+                        .body
+                        .prims
+                        .iter()
+                        .find_map(|p| match p {
+                            Prim::Text { y, .. } => Some(*y),
+                            Prim::Icon { rect, .. } => Some(rect.y - 2.0),
+                            _ => None,
+                        })
+                        .expect("callout icon prim");
+                    let first_line_h = paragraph_spec(kind).line_height;
+                    let expected_shift = if kind == ParagraphType::Text {
+                        0.0
+                    } else {
+                        ((first_line_h - CALLOUT_ICON_SLOT) * 0.5)
+                            .clamp(-CALLOUT_PAD_Y, f32::MAX)
+                            .round()
+                    };
+                    assert_eq!(
+                        icon_y,
+                        CALLOUT_PAD_Y + expected_shift,
+                        "kind={kind:?} icon_y={icon_y}"
+                    );
+                    if kind != ParagraphType::Text {
+                        let icon_center = callout.y + icon_y + CALLOUT_ICON_SLOT * 0.5;
+                        let line_center = child.y + first_line_h * 0.5;
+                        assert!(
+                            (icon_center - line_center).abs() <= 0.5,
+                            "kind={kind:?} icon_center={icon_center} line_center={line_center}"
+                        );
+                    }
+                }
+
+                // 1b. Small 12px typography centers H4..=H6 with bounded negative shift and icon_y >= 0.
+                let small_typo = EditorTypography::new(EditorFontStyle::Sans, 12.0);
+                for kind in [
+                    ParagraphType::Text,
+                    ParagraphType::H1,
+                    ParagraphType::H2,
+                    ParagraphType::H3,
+                    ParagraphType::H4,
+                    ParagraphType::H5,
+                    ParagraphType::H6,
+                ] {
+                    let mut page = PageDocSession::new("callout-align-12px", 3).unwrap();
+                    page.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: String::new(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block("note", BlockSpec::Note { xywh: None }, Some("root"), None, 1)
+                        .unwrap();
+                    page.add_block(
+                        "callout",
+                        BlockSpec::Callout {
+                            icon: "\u{1F4A1}".into(),
+                            background_color: Some("blue".into()),
+                        },
+                        Some("note"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "child",
+                        BlockSpec::Paragraph {
+                            paragraph_type: kind,
+                            text: "Small callout line".into(),
+                        },
+                        Some("callout"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    let snapshot = page.read_page_snapshot().unwrap();
+                    let input = FlowInput {
+                        typography: Some(small_typo.clone()),
+                        snapshot: &snapshot,
+                        width: 600.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &page_titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 1,
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let layout = BlockFlow::new().layout(&input, window);
+                    let callout = layout.block("callout").unwrap();
+                    let child = layout.block("child").unwrap();
+                    let icon_y = callout
+                        .body
+                        .prims
+                        .iter()
+                        .find_map(|p| match p {
+                            Prim::Text { y, .. } => Some(*y),
+                            Prim::Icon { rect, .. } => Some(rect.y - 2.0),
+                            _ => None,
+                        })
+                        .expect("callout icon prim");
+                    assert!(
+                        icon_y >= 0.0,
+                        "12px kind={kind:?} icon_y={icon_y} must stay inside callout"
+                    );
+                    let first_line_h = small_typo.paragraph_spec(kind).line_height;
+                    let expected_shift = if kind == ParagraphType::Text {
+                        0.0
+                    } else {
+                        ((first_line_h - CALLOUT_ICON_SLOT) * 0.5)
+                            .clamp(-CALLOUT_PAD_Y, f32::MAX)
+                            .round()
+                    };
+                    assert_eq!(
+                        icon_y,
+                        CALLOUT_PAD_Y + expected_shift,
+                        "12px kind={kind:?} icon_y={icon_y}"
+                    );
+                    if kind == ParagraphType::H6 {
+                        assert!(
+                            icon_y < CALLOUT_PAD_Y,
+                            "12px H6 (line_height={first_line_h}) should use negative shift, got icon_y={icon_y}"
+                        );
+                    }
+                    if kind != ParagraphType::Text {
+                        let icon_center = callout.y + icon_y + CALLOUT_ICON_SLOT * 0.5;
+                        let line_center = child.y + first_line_h * 0.5;
+                        assert!(
+                            (icon_center - line_center).abs() <= 0.5,
+                            "12px kind={kind:?} icon_center={icon_center} line_center={line_center}"
+                        );
+                    }
+                }
+
+                // 2. Symmetric LTR and RTL child placement (top-level and nested inside a list).
+                for direction in [Direction::Ltr, Direction::Rtl] {
+                    let mut page = PageDocSession::new("callout-bidi", 2).unwrap();
+                    page.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: String::new(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block("note", BlockSpec::Note { xywh: None }, Some("root"), None, 1)
+                        .unwrap();
+                    page.add_block(
+                        "callout",
+                        BlockSpec::Callout {
+                            icon: "\u{1F4A1}".into(),
+                            background_color: Some("grey".into()),
+                        },
+                        Some("note"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block(
+                        "child",
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: "Callout child body".into(),
+                        },
+                        Some("callout"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    let snapshot = page.read_page_snapshot().unwrap();
+                    let input = FlowInput {
+                        typography: Default::default(),
+                        snapshot: &snapshot,
+                        width: 600.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &page_titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 0,
+                        direction,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: None,
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let layout = BlockFlow::new().layout(&input, window);
+                    let callout = layout.block("callout").unwrap();
+                    let child = layout.block("child").unwrap();
+                    let icon_x = callout
+                        .body
+                        .prims
+                        .iter()
+                        .find_map(|p| match p {
+                            Prim::Text { x, .. } => Some(callout.x + *x),
+                            Prim::Icon { rect, .. } => Some(callout.x + rect.x - 2.0),
+                            _ => None,
+                        })
+                        .expect("callout icon x");
+                    match direction {
+                        Direction::Ltr => {
+                            assert_eq!(icon_x, callout.x + CALLOUT_PAD_X);
+                            assert_eq!(
+                                child.x,
+                                icon_x + CALLOUT_ICON_SLOT + CALLOUT_CONTENT_GAP
+                            );
+                            assert_eq!(child.rect().right(), callout.rect().right() - CALLOUT_PAD_X);
+                        }
+                        Direction::Rtl => {
+                            assert_eq!(
+                                icon_x + CALLOUT_ICON_SLOT,
+                                callout.rect().right() - CALLOUT_PAD_X
+                            );
+                            assert_eq!(child.x, callout.x + CALLOUT_PAD_X);
+                            assert_eq!(
+                                child.rect().right() + CALLOUT_CONTENT_GAP,
+                                icon_x,
+                                "RTL callout child must clear right-side icon by CALLOUT_CONTENT_GAP"
+                            );
+                        }
+                    }
+                }
+            })
+        })
+        .unwrap();
     }
 }

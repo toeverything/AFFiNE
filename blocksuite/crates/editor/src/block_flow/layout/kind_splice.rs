@@ -660,7 +660,7 @@ mod tests {
                 let want_y = f32::from_bits(icon_y(&want).unwrap());
                 assert_eq!(
                     want_y - was_y,
-                    if kind == ParagraphType::H1 { 8.0 } else { -8.0 }
+                    if kind == ParagraphType::H1 { 6.0 } else { -6.0 }
                 );
                 assert_eq!(icon_y(&got), icon_y(&want));
             }

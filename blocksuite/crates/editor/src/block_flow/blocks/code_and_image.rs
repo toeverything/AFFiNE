@@ -34,17 +34,31 @@ impl FlowPass<'_> {
         let code_style = InlineStyle::new(FONT_CODE, font_size, 400.0, self.palette.text_primary);
         let number_style =
             InlineStyle::new(FONT_SANS, font_size, 400.0, self.palette.text_secondary);
+        const CODE_LINE_NUMBER_GAP: f32 = 12.0;
         let show_line_numbers = explicit_line_number.unwrap_or_else(|| {
             resolve_code_line_number_default(
                 self.input.default_code_line_numbers,
                 self.input.form_factor,
             )
         });
-        let code_x = if show_line_numbers {
-            pad_x + CODE_GUTTER
+        let gutter = if !show_line_numbers {
+            0.0
+        } else if collapsed {
+            CODE_GUTTER
         } else {
-            pad_x
+            let total_lines = text.bytes().filter(|&b| b == b'\n').count() + 1;
+            if total_lines < 1000 {
+                CODE_GUTTER
+            } else {
+                let digits = (total_lines.ilog10() as usize + 1).min(20);
+                let sample = [b'8'; 20];
+                let sample_str = std::str::from_utf8(&sample[..digits]).unwrap_or("8888");
+                let max_num_w =
+                    f32::from(shape(self.window, sample_str, &number_style).width()).ceil();
+                CODE_GUTTER.max(max_num_w + CODE_LINE_NUMBER_GAP)
+            }
         };
+        let code_x = pad_x + gutter;
         let code_width = (width - code_x - pad_x).max(1.0);
 
         let is_collapsed_cut = collapsed && text.split('\n').nth(CODE_COLLAPSED_LINES).is_some();
@@ -584,5 +598,206 @@ mod tests {
             );
             assert_eq!(got, want, "{label}");
         }
+    }
+
+    #[test]
+    fn code_line_number_gutter_keeps_32px_under_1000_and_widens_for_4_plus_digits() {
+        use std::collections::{BTreeMap, HashMap};
+
+        use blocksuite_playground_doc::{schema::BlockSpec, session::PageDocSession};
+        use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+        use crate::block_flow::{
+            BlockFlow, CODE_GUTTER, CODE_PADDING, FlowInput, FormFactor, Prim,
+        };
+        use crate::theme::PlaygroundTheme;
+
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+        let page_titles = BTreeMap::new();
+        let images = HashMap::new();
+        let pad_x = CODE_PADDING.1;
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                for (line_count, expect_wider) in [(10usize, false), (999, false), (1000, true), (10000, true)] {
+                    let mut text = String::with_capacity(line_count * 2);
+                    for i in 0..line_count {
+                        if i > 0 {
+                            text.push('\n');
+                        }
+                        text.push('x');
+                    }
+                    let mut page = PageDocSession::new("code-gutter", 1).unwrap();
+                    page.add_block(
+                        "root",
+                        BlockSpec::Page {
+                            title: String::new(),
+                        },
+                        None,
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    page.add_block("note", BlockSpec::Note { xywh: None }, Some("root"), None, 1)
+                        .unwrap();
+                    page.add_block(
+                        "code",
+                        BlockSpec::Code {
+                            language: None,
+                            text,
+                            caption: String::new(),
+                        },
+                        Some("note"),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                    let snapshot = page.read_page_snapshot().unwrap();
+                    let input = FlowInput {
+                        typography: Default::default(),
+                        snapshot: &snapshot,
+                        width: 640.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &page_titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: 0,
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: Some(true),
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let layout = BlockFlow::new().layout(&input, window);
+                    let code = layout.block("code").unwrap();
+                    let code_x = code.body.text.as_ref().expect("code text").x;
+                    if expect_wider {
+                        assert!(
+                            code_x > pad_x + CODE_GUTTER,
+                            "line_count={line_count}: expected gutter > {CODE_GUTTER}, got {}",
+                            code_x - pad_x
+                        );
+                        let widest_number = code
+                            .body
+                            .prims
+                            .iter()
+                            .filter_map(|p| match p {
+                                Prim::Text { x, layout, .. } if (*x - pad_x).abs() < 0.5 => {
+                                    Some(layout.content_width())
+                                }
+                                _ => None,
+                            })
+                            .fold(0.0_f32, f32::max);
+                        assert!(
+                            pad_x + widest_number + 12.0 <= code_x + 0.5,
+                            "line_count={line_count}: widest line number ({widest_number}) collides with code_x={code_x} (pad_x={pad_x})"
+                        );
+                        if line_count == 1000 {
+                            let has_1000 = code.body.prims.iter().any(|p| match p {
+                                Prim::Text { layout, .. } => layout
+                                    .pieces
+                                    .iter()
+                                    .any(|pc| pc.shaped.text.as_ref() == "1000"),
+                                _ => false,
+                            });
+                            assert!(
+                                has_1000,
+                                "line_count=1000 must emit a line number text prim for \"1000\""
+                            );
+                        }
+                    } else {
+                        assert_eq!(
+                            code_x,
+                            pad_x + CODE_GUTTER,
+                            "line_count={line_count}: must preserve CODE_GUTTER for <1000 lines"
+                        );
+                    }
+                }
+
+                // Collapsed 1000-line blocks keep the 32 px gutter. Hidden line numbers use 0 px.
+                let thousand_lines = vec!["x"; 1000].join("\n");
+                let mut collapsed_props = BTreeMap::new();
+                collapsed_props.insert("prop:collapsed".into(), serde_json::json!(true));
+                let collapsed_snapshot = blocksuite_playground_doc::read::PageSnapshot {
+                    doc_id: "code-collapsed".into(),
+                    surface_ref_registration: Default::default(),
+                    root: Some(blocksuite_playground_doc::read::BlockNode {
+                        id: "root".into(),
+                        flavour: "affine:page".into(),
+                        version: None,
+                        content: blocksuite_playground_doc::read::BlockContent::Page {
+                            title: blocksuite_playground_doc::read::RichText::default(),
+                        },
+                        props: BTreeMap::new(),
+                        children: vec![blocksuite_playground_doc::read::BlockNode {
+                            id: "note".into(),
+                            flavour: "affine:note".into(),
+                            version: None,
+                            content: blocksuite_playground_doc::read::BlockContent::Note {
+                                display_mode:
+                                    blocksuite_playground_doc::read::NoteDisplayMode::Both,
+                                xywh: String::new(),
+                                background: serde_json::Value::Null,
+                                hidden: false,
+                            },
+                            props: BTreeMap::new(),
+                            children: vec![blocksuite_playground_doc::read::BlockNode {
+                                id: "code".into(),
+                                flavour: "affine:code".into(),
+                                version: None,
+                                content: blocksuite_playground_doc::read::BlockContent::Code {
+                                    language: String::new(),
+                                    wrap: false,
+                                    text: thousand_lines,
+                                    caption: String::new(),
+                                },
+                                props: collapsed_props,
+                                children: Vec::new(),
+                            }],
+                        }],
+                    }),
+                    detached: Vec::new(),
+                    lookup: Default::default(),
+                };
+                for (show_numbers, expected_gutter) in [(true, CODE_GUTTER), (false, 0.0)] {
+                    let input = FlowInput {
+                        typography: Default::default(),
+                        snapshot: &collapsed_snapshot,
+                        width: 640.0,
+                        theme: PlaygroundTheme::Light,
+                        page_titles: &page_titles,
+                        images: &images,
+                        pdf_previews: None,
+                        doc_directory: None,
+                        equation_draft: None,
+                        env_rev: if show_numbers { 1 } else { 2 },
+                        direction: Direction::Ltr,
+                        locale: ui_i18n::Locale::En,
+                        form_factor: FormFactor::Desktop,
+                        default_code_line_numbers: Some(show_numbers),
+                        utc_offset_minutes: 0,
+                        utc_offset_at: None,
+                    };
+                    let layout = BlockFlow::new().layout(&input, window);
+                    let code = layout.block("code").unwrap();
+                    let code_x = code.body.text.as_ref().expect("code text").x;
+                    assert_eq!(
+                        code_x,
+                        pad_x + expected_gutter,
+                        "collapsed show_numbers={show_numbers}: expected gutter {expected_gutter}"
+                    );
+                }
+            })
+        })
+        .unwrap();
     }
 }

@@ -11,7 +11,8 @@ use crate::{
 
 use super::{
     AttachmentControls, AttachmentPdfControls, BlockBody, CARD_BLOCK_MARGIN, FlowKind, FlowPass,
-    FlowRect, InlineAlign, InlineStyle, Prim, embed_card_size, inline::truncate_to_width,
+    FlowRect, InlineAlign, InlineStyle, Prim, embed_card_size,
+    inline::{shape, truncate_to_width},
 };
 
 pub fn format_attachment_byte_size(bytes: i64) -> String {
@@ -82,6 +83,88 @@ fn attachment_file_icon(
 
 impl FlowPass<'_> {
     #[allow(clippy::too_many_arguments)]
+    fn push_pdf_footer(
+        &self,
+        prims: &mut Vec<Prim>,
+        width: f32,
+        canvas_h: f32,
+        pad: f32,
+        title: &str,
+        page_label: &str,
+        title_style: InlineStyle,
+        page_style: InlineStyle,
+    ) {
+        const FOOTER_GAP: f32 = 12.0;
+        const ICON_SIZE: f32 = 16.0;
+        const ICON_TEXT_GAP: f32 = 8.0;
+
+        prims.push(Prim::Quad {
+            rect: FlowRect::new(1.0, canvas_h, (width - 2.0).max(1.0), 1.0),
+            fill: Some(self.palette.border),
+            border: None,
+            radius: 0.0,
+            dashed: false,
+        });
+        let right_edge = (width - pad).max(0.0);
+        if pad + ICON_SIZE <= right_edge {
+            prims.push(Prim::Icon {
+                rect: FlowRect::new(pad, canvas_h + 15.0, ICON_SIZE, ICON_SIZE),
+                icon: IconPaint::named("AttachmentIcon"),
+                color: self.palette.icon,
+            });
+        }
+
+        let title_x = pad + ICON_SIZE + ICON_TEXT_GAP;
+        let max_page_w = (right_edge - title_x).max(0.0);
+        let raw_page_w = f32::from(shape(self.window, page_label, &page_style).width()).ceil();
+        let (page_str, page_w) = if raw_page_w <= max_page_w && !page_label.is_empty() {
+            (page_label.to_string(), raw_page_w)
+        } else if max_page_w >= 1.0 && !page_label.is_empty() {
+            let truncated = truncate_to_width(self.window, page_label, &page_style, max_page_w);
+            let actual_w = f32::from(truncated.width()).ceil();
+            if actual_w <= max_page_w {
+                (truncated.text.to_string(), actual_w)
+            } else {
+                (String::new(), 0.0)
+            }
+        } else {
+            (String::new(), 0.0)
+        };
+        let page_x = (right_edge - page_w).max(title_x);
+        let title_avail_w = if page_w > 0.0 {
+            (page_x - FOOTER_GAP - title_x).max(0.0)
+        } else {
+            (right_edge - title_x).max(0.0)
+        };
+        if title_avail_w >= 1.0 && !title.is_empty() {
+            let truncated = truncate_to_width(self.window, title, &title_style, title_avail_w);
+            if f32::from(truncated.width()) <= title_avail_w {
+                let title_str = truncated.text.to_string();
+                prims.push(Prim::Text {
+                    x: title_x,
+                    y: canvas_h + 12.0,
+                    layout: self.plain_inline(
+                        &title_str,
+                        title_style,
+                        title_avail_w,
+                        22.0,
+                        InlineAlign::Left,
+                    ),
+                    clip: None,
+                });
+            }
+        }
+        if page_w >= 1.0 && !page_str.is_empty() {
+            prims.push(Prim::Text {
+                x: page_x,
+                y: canvas_h + 13.0,
+                layout: self.plain_inline(&page_str, page_style, page_w, 20.0, InlineAlign::Right),
+                clip: None,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn attachment_body(
         &mut self,
         block_id: &str,
@@ -138,11 +221,6 @@ impl FlowPass<'_> {
                 400.0,
                 self.palette.text_secondary,
             );
-            let page_label_w = 72.0;
-            let title_w = (width - pad * 2.0 - 24.0 - page_label_w - 8.0).max(40.0);
-            let title_str = truncate_to_width(self.window, title, &title_style, title_w)
-                .text
-                .to_string();
 
             if let Some(pdf) = pdf_preview {
                 let avail_w = (width - 2.0 * pad).max(60.0);
@@ -247,42 +325,16 @@ impl FlowPass<'_> {
                 }
 
                 let page_label = format!("{} / {}", pdf.page_index + 1, pdf.page_count);
-                prims.push(Prim::Quad {
-                    rect: FlowRect::new(1.0, canvas_h, (width - 2.0).max(1.0), 1.0),
-                    fill: Some(self.palette.border),
-                    border: None,
-                    radius: 0.0,
-                    dashed: false,
-                });
-                prims.push(Prim::Icon {
-                    rect: FlowRect::new(pad, canvas_h + 15.0, 16.0, 16.0),
-                    icon: IconPaint::named("AttachmentIcon"),
-                    color: self.palette.icon,
-                });
-                prims.push(Prim::Text {
-                    x: pad + 24.0,
-                    y: canvas_h + 12.0,
-                    layout: self.plain_inline(
-                        &title_str,
-                        title_style,
-                        title_w,
-                        22.0,
-                        InlineAlign::Left,
-                    ),
-                    clip: None,
-                });
-                prims.push(Prim::Text {
-                    x: width - pad - page_label_w,
-                    y: canvas_h + 13.0,
-                    layout: self.plain_inline(
-                        &page_label,
-                        page_style,
-                        page_label_w,
-                        20.0,
-                        InlineAlign::Right,
-                    ),
-                    clip: None,
-                });
+                self.push_pdf_footer(
+                    &mut prims,
+                    width,
+                    canvas_h,
+                    pad,
+                    title,
+                    &page_label,
+                    title_style,
+                    page_style,
+                );
 
                 let mut body = BlockBody {
                     kind: FlowKind::Attachment,
@@ -327,7 +379,7 @@ impl FlowPass<'_> {
                 500.0,
                 self.palette.text_secondary,
             );
-            let prims = vec![
+            let mut prims = vec![
                 Prim::Quad {
                     rect: FlowRect::new(0.0, 0.0, width, total_h),
                     fill: Some(self.palette.background),
@@ -366,43 +418,17 @@ impl FlowPass<'_> {
                     ),
                     clip: None,
                 },
-                Prim::Quad {
-                    rect: FlowRect::new(1.0, canvas_h, (width - 2.0).max(1.0), 1.0),
-                    fill: Some(self.palette.border),
-                    border: None,
-                    radius: 0.0,
-                    dashed: false,
-                },
-                Prim::Icon {
-                    rect: FlowRect::new(pad, canvas_h + 15.0, 16.0, 16.0),
-                    icon: IconPaint::named("AttachmentIcon"),
-                    color: self.palette.icon,
-                },
-                Prim::Text {
-                    x: pad + 24.0,
-                    y: canvas_h + 12.0,
-                    layout: self.plain_inline(
-                        &title_str,
-                        title_style,
-                        title_w,
-                        22.0,
-                        InlineAlign::Left,
-                    ),
-                    clip: None,
-                },
-                Prim::Text {
-                    x: width - pad - page_label_w,
-                    y: canvas_h + 13.0,
-                    layout: self.plain_inline(
-                        "- / -",
-                        page_style,
-                        page_label_w,
-                        20.0,
-                        InlineAlign::Right,
-                    ),
-                    clip: None,
-                },
             ];
+            self.push_pdf_footer(
+                &mut prims,
+                width,
+                canvas_h,
+                pad,
+                title,
+                "- / -",
+                title_style,
+                page_style,
+            );
             let mut body = BlockBody {
                 kind: FlowKind::Attachment,
                 deleted_embed_card: false,
@@ -752,6 +778,171 @@ mod tests {
                         ],
                         "page_index={page_index}"
                     );
+                }
+            })
+            .expect("update window");
+        });
+    }
+
+    #[test]
+    fn embedded_pdf_footer_never_overlaps_across_narrow_and_wide_widths() {
+        let mut buf = image::RgbaImage::new(4, 4);
+        for px in buf.pixels_mut() {
+            *px = image::Rgba([255, 255, 255, 255]);
+        }
+        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        let snapshot = PageSnapshot {
+            doc_id: "doc-pdf-narrow".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(BlockNode {
+                id: "root".into(),
+                flavour: "affine:page".into(),
+                version: None,
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                props: BTreeMap::new(),
+                children: vec![BlockNode {
+                    id: "note-1".into(),
+                    flavour: "affine:note".into(),
+                    version: None,
+                    content: BlockContent::Note {
+                        display_mode: NoteDisplayMode::Both,
+                        xywh: String::new(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    props: BTreeMap::new(),
+                    children: vec![BlockNode {
+                        id: "pdf-1".into(),
+                        flavour: "affine:attachment".into(),
+                        version: None,
+                        content: BlockContent::Attachment {
+                            name: "quarterly-architecture-specification-2027-final.pdf".into(),
+                            size: 2048,
+                            mime_type: "application/pdf".into(),
+                            source_id: "blob-pdf".into(),
+                            embed: true,
+                            caption: String::new(),
+                        },
+                        props: BTreeMap::new(),
+                        children: Vec::new(),
+                    }],
+                }],
+            }),
+            detached: Vec::new(),
+            lookup: Default::default(),
+        };
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).expect("register fonts"));
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .expect("open window");
+        let titles = BTreeMap::new();
+        let images: HashMap<String, ImageSlot> = HashMap::new();
+        let mut previews = HashMap::new();
+        previews.insert(
+            "pdf-1".to_string(),
+            PdfPreviewPage {
+                page_index: 1023,
+                page_count: 2048,
+                image,
+                width_pt: 400.0,
+                height_pt: 300.0,
+            },
+        );
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let mut flow = BlockFlow::new();
+                for with_preview in [true, false] {
+                    for width in [20.0, 49.0, 80.0, 110.0, 140.0, 180.0, 220.0, 280.0, 640.0] {
+                        let input = FlowInput {
+                            typography: Default::default(),
+                            snapshot: &snapshot,
+                            width,
+                            theme: PlaygroundTheme::Light,
+                            page_titles: &titles,
+                            images: &images,
+                            pdf_previews: with_preview.then_some(&previews),
+                            doc_directory: None,
+                            equation_draft: None,
+                            env_rev: if with_preview { 1 } else { 2 },
+                            direction: Direction::Ltr,
+                            locale: ui_i18n::Locale::En,
+                            form_factor: FormFactor::Desktop,
+                            default_code_line_numbers: None,
+                            utc_offset_minutes: 0,
+                            utc_offset_at: None,
+                        };
+                        let laid = flow.layout(&input, window);
+                        let blk = laid.block("pdf-1").expect("pdf block");
+                        let footer_top = blk.body.height - 46.0;
+                        let footer_icon = blk.body.prims.iter().find_map(|p| match p {
+                            Prim::Icon { rect, icon, .. }
+                                if rect.y >= footer_top && icon.key() == "AttachmentIcon" =>
+                            {
+                                Some(*rect)
+                            }
+                            _ => None,
+                        });
+                        if let Some(icon_rect) = footer_icon {
+                            assert!(
+                                icon_rect.x >= 0.0 && icon_rect.right() <= width - 12.0 + 0.5,
+                                "width={width} preview={with_preview}: icon_rect={icon_rect:?} overflows"
+                            );
+                        }
+                        let footer_texts: Vec<(f32, f32, String)> = blk
+                            .body
+                            .prims
+                            .iter()
+                            .filter_map(|p| match p {
+                                Prim::Text { x, y, layout, .. } if *y >= footer_top => {
+                                    let text: String = layout
+                                        .pieces
+                                        .iter()
+                                        .map(|pc| pc.shaped.text.as_ref())
+                                        .collect();
+                                    Some((*x, *x + layout.content_width(), text))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        for &(left, right, _) in &footer_texts {
+                            assert!(
+                                left >= 0.0,
+                                "width={width} preview={with_preview}: text left={left} < 0"
+                            );
+                            if let Some(icon_rect) = footer_icon {
+                                assert!(
+                                    left >= icon_rect.right(),
+                                    "width={width} preview={with_preview}: text left={left} overlaps icon right={}",
+                                    icon_rect.right()
+                                );
+                            }
+                            assert!(
+                                right <= width - 12.0 + 0.5,
+                                "width={width} preview={with_preview}: text right={right} overflows card width={width}"
+                            );
+                        }
+                        if footer_texts.len() == 2 {
+                            let (_, title_right, _) = &footer_texts[0];
+                            let (page_left, _, _) = &footer_texts[1];
+                            assert!(
+                                title_right + 12.0 - 0.5 <= *page_left,
+                                "width={width} preview={with_preview}: title_right={title_right} violates 12px gap before page_left={page_left}"
+                            );
+                        }
+                        if width >= 140.0 {
+                            let expected_page = if with_preview { "1024 / 2048" } else { "- / -" };
+                            assert!(
+                                footer_texts.iter().any(|(_, _, text)| text == expected_page),
+                                "width={width} preview={with_preview}: expected page label {expected_page:?} in {footer_texts:?}"
+                            );
+                        }
+                    }
                 }
             })
             .expect("update window");
