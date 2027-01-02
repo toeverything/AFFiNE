@@ -150,7 +150,12 @@ pub(super) fn render_table_view<'a>(
             .is_some_and(|m| m.column_id == col.id);
         if menu_open {
             prims.push(DatabasePrim::Quad {
-                rect: cell_rect,
+                rect: FlowRect::new(
+                    cell_rect.x,
+                    cell_rect.y + 1.0,
+                    cell_rect.w,
+                    (cell_rect.h - 2.0).max(1.0),
+                ),
                 fill: Some(ctx.palette.hover),
                 border: None,
                 radius: 0.0,

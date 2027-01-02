@@ -440,7 +440,7 @@ impl PlaygroundView {
                     if let Some((lx, ly, lw)) = drop_line_local
                         && let Some(line_screen) = self.database_clipped_local_rect_to_screen(
                             block_id,
-                            FlowRect::new(lx, ly, lw, 2.0),
+                            FlowRect::new(lx, ly, lw, 3.0),
                             true,
                             window,
                         )
@@ -449,7 +449,7 @@ impl PlaygroundView {
                             line_screen.x,
                             line_screen.y,
                             line_screen.w,
-                            2.0,
+                            3.0,
                             palette.brand,
                             Some(ui::snap_id!("overlay.table_row_drop_indicator")),
                         ));
@@ -537,6 +537,11 @@ impl PlaygroundView {
                             .top(px(ghost_rect.y))
                             .w(px(ghost_rect.w))
                             .h(px(ghost_rect.h))
+                            .rounded(px(4.0))
+                            .bg(palette.background)
+                            .border_1()
+                            .border_color(palette.border)
+                            .shadow(palette.theme.shadows("--affine-popover-shadow").into())
                             .snapshot(ui::snap_id!("overlay.table_column_drag_ghost"), None)
                             .into_any_element(),
                     );

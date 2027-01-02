@@ -90,16 +90,39 @@ impl PlaygroundView {
         } else {
             self.ime_insets.last_bottom
         };
+        let mut viewport = FlowRect::new(
+            0.0,
+            topbar,
+            width.max(1.0),
+            (height - topbar - bottom_occlusion).max(1.0),
+        );
+        // Keep in-place Select/Multi-select popovers inside the visible horizontal scroll
+        // container of a wide Database block (Table/Kanban) so they never overhang into the
+        // empty page margin.
+        if record_anchor.is_none()
+            && self.mode == crate::PlaygroundMode::Page
+            && block.body.code_scroll.is_some()
+            && self
+                .flow
+                .database_state
+                .state_for(block_id)
+                .authoring
+                .active_cell
+                .as_ref()
+                .is_some_and(|ed| matches!(ed.col_type.as_str(), "select" | "multi-select"))
+        {
+            let container_left = block_screen_origin.0.max(0.0);
+            let container_right = (block_screen_origin.0 + block.body.width * scale).min(width);
+            if container_right - container_left > 160.0 {
+                viewport.x = container_left;
+                viewport.w = container_right - container_left;
+            }
+        }
         Some((
             block.body.width * scale,
             DatabasePopoverGeometry {
                 anchor,
-                viewport: FlowRect::new(
-                    0.0,
-                    topbar,
-                    width.max(1.0),
-                    (height - topbar - bottom_occlusion).max(1.0),
-                ),
+                viewport,
                 avoid_keyboard,
                 fit_option_menu_to_viewport: avoid_keyboard
                     && self.mode == crate::PlaygroundMode::Page,

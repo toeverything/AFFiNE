@@ -376,7 +376,7 @@ pub enum Key {
     EditorDatabaseCellInvalidProgress = 191,
     /// `editor.database.column.title`: Title
     EditorDatabaseColumnTitle = 192,
-    /// `editor.database.column_menu.hide`: Hide In View
+    /// `editor.database.column_menu.hide`: Hide in view
     EditorDatabaseColumnMenuHide = 193,
     /// `editor.database.column_menu.insert_left`: Insert Left Column
     EditorDatabaseColumnMenuInsertLeft = 194,
@@ -2255,7 +2255,7 @@ const TEXT_EN: &str = concat!(
     "Enter a valid number\0",
     "Enter 0–100\0",
     "Title\0",
-    "Hide In View\0",
+    "Hide in view\0",
     "Insert Left Column\0",
     "Insert Right Column\0",
     "Type\0",

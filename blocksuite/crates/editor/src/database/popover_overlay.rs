@@ -262,6 +262,7 @@ pub fn layout_database_popover_overlay(
         let input = super::view_tabs::render_view_menu(&ctx, menu, bounds, &mut prims, &mut hits);
         (bounds, None, Some(input), Some("view_menu"))
     } else if !mobile_readonly && let Some(menu) = &auth.column_menu {
+        let column_menu_margin = POPOVER_MARGIN.max(16.0);
         let size = column_ops::measure_column_menu_size(ctx.view, data, menu, viewport.h, touch);
         let placed = place_popover(
             anchor_screen,
@@ -270,7 +271,7 @@ pub fn layout_database_popover_overlay(
             Placement::BelowStart,
             direction,
             POPOVER_GAP,
-            POPOVER_MARGIN,
+            column_menu_margin,
         );
         let (input_rect, submenu_rect) = column_ops::render_column_menu_at(
             &ctx,

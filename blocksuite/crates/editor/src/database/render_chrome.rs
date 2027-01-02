@@ -74,12 +74,12 @@ pub(super) fn push_edge_fade(
     strip_left: f32,
     strip_right: f32,
     bg: ui::Hsla,
-    alphas: [f32; 4],
+    alphas: &[f32],
     prims: &mut Vec<DatabasePrim>,
 ) {
-    for (i, alpha) in alphas.into_iter().enumerate() {
+    for (i, &alpha) in alphas.iter().enumerate() {
         let rx = start_x + i as f32 * step_w;
-        if rx >= strip_left && rx + step_w <= strip_right {
+        if rx >= strip_left - 0.5 && rx + step_w <= strip_right + 0.5 {
             prims.push(fill_quad(
                 axis.map_rect(FlowRect::new(rx, y, step_w, tab_h)),
                 bg.opacity(alpha),

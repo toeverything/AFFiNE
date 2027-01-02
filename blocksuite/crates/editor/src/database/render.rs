@@ -169,8 +169,11 @@ pub(crate) fn layout_database_block_cached(
     let mut view_tabs_scroll_px = 0.0_f32;
     let mut view_tabs_max_scroll_px = 0.0_f32;
     if is_touch {
-        const FADE_STEP_W: f32 = 2.0;
-        const FADE_W: f32 = FADE_STEP_W * 4.0;
+        const FADE_STEP_W: f32 = 4.0;
+        const FADE_STEPS: usize = 6;
+        const FADE_W: f32 = FADE_STEP_W * FADE_STEPS as f32;
+        const RIGHT_FADE_ALPHAS: [f32; FADE_STEPS] = [0.08, 0.24, 0.45, 0.68, 0.86, 0.96];
+        const LEFT_FADE_ALPHAS: [f32; FADE_STEPS] = [0.96, 0.86, 0.68, 0.45, 0.24, 0.08];
         // A writable view bar ends with the `+` of `0.27.5` `DataViewHeaderViews.renderMore`.
         let add_view_w = if mobile_readonly || write_readonly {
             0.0
@@ -278,7 +281,7 @@ pub(crate) fn layout_database_block_cached(
             active_bounds.is_some_and(|(l, r)| r > strip_right - FADE_W && l < strip_right);
         let left_overlaps =
             active_bounds.is_some_and(|(l, r)| l < strip_left + FADE_W && r > strip_left);
-        if max_scroll - scroll_x > FADE_W && !right_overlaps {
+        if max_scroll - scroll_x > 1.0 && !right_overlaps {
             render_chrome::push_edge_fade(
                 axis,
                 strip_right - FADE_W,
@@ -288,11 +291,11 @@ pub(crate) fn layout_database_block_cached(
                 strip_left,
                 strip_right,
                 palette.background,
-                [0.15, 0.38, 0.65, 0.88],
+                &RIGHT_FADE_ALPHAS,
                 &mut prims,
             );
         }
-        if scroll_x > FADE_W && !left_overlaps {
+        if scroll_x > 1.0 && !left_overlaps {
             render_chrome::push_edge_fade(
                 axis,
                 strip_left,
@@ -302,7 +305,7 @@ pub(crate) fn layout_database_block_cached(
                 strip_left,
                 strip_right,
                 palette.background,
-                [0.88, 0.65, 0.38, 0.15],
+                &LEFT_FADE_ALPHAS,
                 &mut prims,
             );
         }

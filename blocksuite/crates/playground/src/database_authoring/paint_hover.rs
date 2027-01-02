@@ -18,6 +18,7 @@ use super::hover::{
     CardOpHover, DatabaseHoverTargetKind, GRIP_GUTTER_W, KanbanLaneOpHover, RowOpHover,
     calendar_day_new_row_rect, kanban_card_ops_rects, link_cell_edit_rect, table_row_ops_rects,
 };
+use super::paint::{hover_ops_cluster_rect, paint_hover_ops_backdrop};
 use super::paint_hover_controls::paint_op_button;
 
 /// Shared hover fill quad (mirrors JS `.dv-hover` / `hover`). A caller that names it in the
@@ -78,7 +79,8 @@ impl PlaygroundView {
                 _ => out,
             }
         };
-        let mut out = self.database_row_checkbox_elements(scale, clip, palette, window);
+        let mut out = self.paint_database_overflow_indicators(scale, clip, palette, window);
+        out.extend(self.database_row_checkbox_elements(scale, clip, palette, window));
         if self.database_drag.is_some()
             || self.database_hover_suppressed_by_modal_or_menu()
             || !self.database_hover_is_current()
@@ -249,10 +251,28 @@ impl PlaygroundView {
                 {
                     let (peek_local, menu_local) = table_row_ops_rects(*tr);
                     let scrolls = self.table_rect_scrolls(block_id, *tr);
-                    if let Some(sr) = self.database_clipped_local_rect_to_screen(
-                        block_id, peek_local, scrolls, window,
-                    ) && visible(sr)
-                    {
+                    let peek_sr = self
+                        .database_clipped_local_rect_to_screen(
+                            block_id, peek_local, scrolls, window,
+                        )
+                        .filter(|sr| visible(*sr));
+                    let menu_sr = (!readonly)
+                        .then(|| {
+                            self.database_clipped_local_rect_to_screen(
+                                block_id, menu_local, scrolls, window,
+                            )
+                            .filter(|sr| visible(*sr))
+                        })
+                        .flatten();
+                    if let Some(cluster) = hover_ops_cluster_rect(peek_sr, menu_sr, scale) {
+                        out.push(paint_hover_ops_backdrop(
+                            cluster,
+                            16.0 * scale,
+                            palette.background,
+                            window.layout_direction().is_rtl(),
+                        ));
+                    }
+                    if let Some(sr) = peek_sr {
                         out.push(paint_op_button(
                             sr,
                             IconPaint::from_def(&icons::CENTER_PEEK),
@@ -262,12 +282,7 @@ impl PlaygroundView {
                             ui::snap_id!("overlay.table_row_op_peek"),
                         ));
                     }
-                    if !readonly
-                        && let Some(sr) = self.database_clipped_local_rect_to_screen(
-                            block_id, menu_local, scrolls, window,
-                        )
-                        && visible(sr)
-                    {
+                    if let Some(sr) = menu_sr {
                         out.push(paint_op_button(
                             sr,
                             IconPaint::from_def(&icons::MORE_HORIZONTAL),
@@ -404,10 +419,30 @@ impl PlaygroundView {
                 if row_editing(row_id) {
                     return wrap_clipped(out);
                 }
-                if let Some(sr) =
-                    self.database_clipped_local_rect_to_screen(block_id, peek_local, true, window)
-                    && visible(sr)
-                {
+                let peek_sr = self
+                    .database_clipped_local_rect_to_screen(block_id, peek_local, true, window)
+                    .filter(|sr| visible(*sr));
+                let menu_sr = (!readonly)
+                    .then(|| {
+                        self.database_clipped_local_rect_to_screen(
+                            block_id, menu_local, true, window,
+                        )
+                        .filter(|sr| visible(*sr))
+                    })
+                    .flatten();
+                if let Some(cluster) = hover_ops_cluster_rect(peek_sr, menu_sr, scale) {
+                    let card_bg = match self.theme {
+                        crate::PlaygroundTheme::Light => palette.background,
+                        crate::PlaygroundTheme::Dark => palette.panel,
+                    };
+                    out.push(paint_hover_ops_backdrop(
+                        cluster,
+                        16.0 * scale,
+                        card_bg,
+                        window.layout_direction().is_rtl(),
+                    ));
+                }
+                if let Some(sr) = peek_sr {
                     out.push(paint_op_button(
                         sr,
                         IconPaint::from_def(&icons::CENTER_PEEK),
@@ -417,11 +452,7 @@ impl PlaygroundView {
                         ui::snap_id!("overlay.kanban_card_op_peek"),
                     ));
                 }
-                if !readonly
-                    && let Some(sr) = self
-                        .database_clipped_local_rect_to_screen(block_id, menu_local, true, window)
-                    && visible(sr)
-                {
+                if let Some(sr) = menu_sr {
                     out.push(paint_op_button(
                         sr,
                         IconPaint::from_def(&icons::MORE_HORIZONTAL),

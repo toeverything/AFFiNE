@@ -192,7 +192,7 @@
   "editor.database.cell.invalid_number": "Enter a valid number",
   "editor.database.cell.invalid_progress": "Enter 0–100",
   "editor.database.column.title": "Title",
-  "editor.database.column_menu.hide": "Hide In View",
+  "editor.database.column_menu.hide": "Hide in view",
   "editor.database.column_menu.insert_left": "Insert Left Column",
   "editor.database.column_menu.insert_right": "Insert Right Column",
   "editor.database.column_menu.kind": "Type",

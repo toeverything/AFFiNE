@@ -262,7 +262,7 @@ pub(in crate::database) fn measure_column_menu_size(
     touch: bool,
 ) -> (f32, f32) {
     let (_, rows) = column_menu_rows(Some(view), data, menu);
-    let available = (viewport_height - 16.0).max(1.0);
+    let available = (viewport_height - 32.0).max(1.0);
     let (_, height) = column_menu_layout_count(&rows, 0, available, touch);
     (216.0, height.min(available))
 }

@@ -4,6 +4,10 @@
 mod inline_cell;
 mod popover;
 
+pub(in crate::database_authoring) use inline_cell::{
+    hover_ops_cluster_rect, paint_hover_ops_backdrop,
+};
+
 use blocksuite_editor::{
     block_flow::{
         FlowRect, InlineAlign, InlineBaseline, InlineLayout, InlineStyle, PAGE_SURFACE_ID,

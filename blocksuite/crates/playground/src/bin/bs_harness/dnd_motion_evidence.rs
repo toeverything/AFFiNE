@@ -465,11 +465,21 @@ fn record_page_table_motion(out_dir: &Path) -> Result<()> {
         &db_id,
         |k| matches!(k, DatabaseAuthoringHitKind::EditCell { row_id, column_id, .. } if row_id == "t-r3" && column_id == "title"),
     ) {
-        let handle_pt = (row1_cell.0 - 120.0, row1_cell.1);
-        demo.move_to(handle_pt, 8)?;
+        demo.move_to(row1_cell, 8)?;
+        let snap = session.frame()?;
+        let handle_pt = element_center(&snap, "overlay.table_row_drag_handle")
+            .context("overlay.table_row_drag_handle must appear on row hover")?;
+        demo.move_to(handle_pt, 6)?;
         demo.press();
         demo.hold(2)?;
         demo.move_to((handle_pt.0 + 16.0, row3_cell.1 + 16.0), 22)?;
+        let drag_snap = session.frame()?;
+        anyhow::ensure!(
+            drag_snap
+                .elements
+                .contains_key("overlay.table_row_drop_indicator"),
+            "overlay.table_row_drop_indicator must be present during table row drag"
+        );
         save_session_png(
             &session,
             &out_dir.join("still-table-row-mid-drag.png"),
