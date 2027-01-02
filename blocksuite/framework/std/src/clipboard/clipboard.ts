@@ -174,6 +174,7 @@ export class Clipboard extends LifeCycleWatcher {
     if (!data) {
       return;
     }
+    const getDataByType = this._getDataByType(data);
 
     try {
       const json = this.readFromClipboard(data);
@@ -191,7 +192,6 @@ export class Clipboard extends LifeCycleWatcher {
       }
       return slice;
     } catch {
-      const getDataByType = this._getDataByType(data);
       const slice = await this._getSnapshotByPriority(
         type => getDataByType(type),
         doc,
