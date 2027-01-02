@@ -6,8 +6,10 @@
 //! strictly zero CRDT writeback.
 
 mod external;
+mod synced_deleted;
 mod vertical;
 
+pub(super) use synced_deleted::synced_doc_state_signature;
 use vertical::VERTICAL_BANNER_SPACE;
 pub(super) use vertical::vertical_preview_nodes;
 
@@ -219,7 +221,7 @@ impl FlowPass<'_> {
         } else {
             0.0
         };
-        let pad = 12.0;
+        let pad: f32 = 12.0;
         let inner_w = if inline {
             (width - 52.0).max(40.0)
         } else {
@@ -396,6 +398,7 @@ impl FlowPass<'_> {
 
         let mut body = BlockBody {
             kind: FlowKind::EmbedLinkedDoc,
+            deleted_embed_card: false,
             width,
             height: card_h,
             margin_top: CARD_BLOCK_MARGIN,
@@ -425,7 +428,7 @@ impl FlowPass<'_> {
             .input
             .doc_directory
             .and_then(|dir| dir.doc_preview(&doc_id));
-        let resolved_title = match &preview {
+        let title_from_metadata = match &preview {
             Some(p) => Some(p.title.as_str()).filter(|s| !s.trim().is_empty()),
             None => self
                 .input
@@ -433,8 +436,27 @@ impl FlowPass<'_> {
                 .get(page_id)
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty()),
+        };
+
+        if self.is_synced_doc_deleted(&doc_id) {
+            let deleted_title = title_from_metadata.unwrap_or_else(|| {
+                if preview.is_some() {
+                    Key::EditorCommonUntitled.t(self.input.locale)
+                } else {
+                    Key::EditorReferenceDeletedPage.t(self.input.locale)
+                }
+            });
+            return self.embed_synced_doc_deleted_body(
+                block_id,
+                &doc_id,
+                deleted_title,
+                caption,
+                width,
+            );
         }
-        .unwrap_or(Key::EditorCommonUntitled.t(self.input.locale));
+
+        let resolved_title =
+            title_from_metadata.unwrap_or(Key::EditorCommonUntitled.t(self.input.locale));
 
         // Match `0.27.5` `embed-synced-doc-block/styles.ts` Page mode:
         // transparent background, no permanent border or 3px blue bar, header hidden at rest
@@ -574,6 +596,7 @@ impl FlowPass<'_> {
 
         let mut body = BlockBody {
             kind: FlowKind::EmbedSyncedDoc,
+            deleted_embed_card: false,
             width,
             height: card_h,
             margin_top: CARD_BLOCK_MARGIN,
@@ -987,6 +1010,637 @@ mod tests {
                 );
                 assert!(!cleared.contains("Offline Sync Protocol v1"));
                 assert!(!cleared.contains("Sync Protocol v2"));
+            });
+        });
+    }
+
+    #[test]
+    fn embed_synced_doc_deleted_and_trashed_cards_match_horizontal_thin_and_invalidate_cache() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU8, Ordering},
+        };
+
+        use blocksuite_playground_doc::read::{NoteDisplayMode, RichText};
+        use y_octo::{TextDeltaOp, TextInsert};
+
+        use crate::directory::{
+            DirectoryError, DocPresence, DocQueryPage, DocQueryRequest, EditorDocDisplay,
+            EditorDocId, EditorDocMode, EditorDocPreview, EditorDocSummary, InMemoryDocDirectory,
+            WorkspaceDocDirectory,
+        };
+
+        struct ToggleTrashDirectory {
+            target_id: EditorDocId,
+            trashed: AtomicBool,
+            display_mode: AtomicU8, // 0 = None, 1 = Page, 2 = Edgeless
+            preview: EditorDocPreview,
+            snapshot: Arc<PageSnapshot>,
+            middle_id: Option<EditorDocId>,
+            middle_snapshot: Option<Arc<PageSnapshot>>,
+        }
+
+        impl WorkspaceDocDirectory for ToggleTrashDirectory {
+            fn query_linked_docs(
+                &self,
+                _req: &DocQueryRequest,
+            ) -> Result<DocQueryPage, DirectoryError> {
+                Ok(DocQueryPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    cancelled: false,
+                })
+            }
+
+            fn rename_doc_title(
+                &mut self,
+                id: &EditorDocId,
+                _title: &str,
+            ) -> Result<EditorDocSummary, DirectoryError> {
+                Err(DirectoryError::NotFound(id.clone()))
+            }
+
+            fn create_linked_doc(
+                &mut self,
+                _title: &str,
+                _mode: EditorDocMode,
+                _intent_id: Option<&str>,
+            ) -> Result<EditorDocSummary, DirectoryError> {
+                Err(DirectoryError::Other("unsupported".into()))
+            }
+
+            fn has_create_intent(&self, _intent_id: &str) -> bool {
+                false
+            }
+
+            fn is_create_intent_linked(&self, _intent_id: &str) -> bool {
+                false
+            }
+
+            fn mark_create_intent_linked(&mut self, _intent_id: &str) {}
+
+            fn mark_doc_root_registered(&mut self, _id: &EditorDocId) {}
+
+            fn has_doc(&self, id: &EditorDocId) -> bool {
+                if self.middle_id.as_ref() == Some(id) {
+                    return true;
+                }
+                *id == self.target_id && !self.trashed.load(Ordering::Relaxed)
+            }
+
+            fn doc_presence(&self, id: &EditorDocId) -> DocPresence {
+                if self.middle_id.as_ref() == Some(id) {
+                    return DocPresence::Live;
+                }
+                if *id == self.target_id {
+                    if self.trashed.load(Ordering::Relaxed) {
+                        DocPresence::Deleted
+                    } else {
+                        DocPresence::Live
+                    }
+                } else {
+                    DocPresence::Deleted
+                }
+            }
+
+            fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
+                (*id == self.target_id).then(|| self.preview.clone())
+            }
+
+            fn doc_display(&self, id: &EditorDocId) -> Option<EditorDocDisplay> {
+                if *id != self.target_id {
+                    return None;
+                }
+                match self.display_mode.load(Ordering::Relaxed) {
+                    1 => Some(EditorDocDisplay {
+                        mode: EditorDocMode::Page,
+                        journal: None,
+                    }),
+                    2 => Some(EditorDocDisplay {
+                        mode: EditorDocMode::Edgeless,
+                        journal: None,
+                    }),
+                    _ => None,
+                }
+            }
+
+            fn doc_snapshot(&self, id: &EditorDocId) -> Option<Arc<PageSnapshot>> {
+                if self.middle_id.as_ref() == Some(id) {
+                    return self.middle_snapshot.clone();
+                }
+                (*id == self.target_id && !self.trashed.load(Ordering::Relaxed))
+                    .then(|| Arc::clone(&self.snapshot))
+            }
+        }
+
+        let make_synced_host = |target_page_id: &str| PageSnapshot {
+            doc_id: "doc:host".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(BlockNode {
+                id: "host-page".into(),
+                flavour: "affine:page".into(),
+                version: Some(2),
+                props: std::collections::BTreeMap::new(),
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                children: vec![BlockNode {
+                    id: "host-note".into(),
+                    flavour: "affine:note".into(),
+                    version: Some(1),
+                    props: std::collections::BTreeMap::new(),
+                    content: BlockContent::Note {
+                        display_mode: NoteDisplayMode::Both,
+                        xywh: "[0,0,800,100]".into(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    children: vec![BlockNode {
+                        id: "embed-synced-1".into(),
+                        flavour: "affine:embed-synced-doc".into(),
+                        version: Some(1),
+                        props: std::collections::BTreeMap::new(),
+                        content: BlockContent::EmbedSyncedDoc {
+                            page_id: target_page_id.into(),
+                            caption: String::new(),
+                        },
+                        children: Vec::new(),
+                    }],
+                }],
+            }),
+            detached: Vec::new(),
+            lookup: Default::default(),
+        };
+
+        let make_target_snapshot = |doc_id: &str, body_text: &str| {
+            let paragraph = BlockNode {
+                id: "target-p1".into(),
+                flavour: "affine:paragraph".into(),
+                version: Some(1),
+                props: std::collections::BTreeMap::new(),
+                content: BlockContent::Paragraph {
+                    kind: blocksuite_playground_doc::schema::ParagraphType::Text,
+                    text: RichText {
+                        plain: body_text.into(),
+                        delta: vec![TextDeltaOp::Insert {
+                            insert: TextInsert::Text(body_text.into()),
+                            format: None,
+                        }],
+                    },
+                    collapsed: false,
+                    text_align: None,
+                },
+                children: Vec::new(),
+            };
+            PageSnapshot {
+                doc_id: doc_id.into(),
+                surface_ref_registration: Default::default(),
+                root: Some(BlockNode {
+                    id: "target-page".into(),
+                    flavour: "affine:page".into(),
+                    version: Some(2),
+                    props: std::collections::BTreeMap::new(),
+                    content: BlockContent::Page {
+                        title: RichText::default(),
+                    },
+                    children: vec![BlockNode {
+                        id: "target-note".into(),
+                        flavour: "affine:note".into(),
+                        version: Some(1),
+                        props: std::collections::BTreeMap::new(),
+                        content: BlockContent::Note {
+                            display_mode: NoteDisplayMode::Both,
+                            xywh: "[0,0,800,100]".into(),
+                            background: serde_json::Value::Null,
+                            hidden: false,
+                        },
+                        children: vec![paragraph],
+                    }],
+                }),
+                detached: Vec::new(),
+                lookup: Default::default(),
+            }
+        };
+
+        let collect_plain_texts = |body: &BlockBody| -> Vec<String> {
+            body.prims
+                .iter()
+                .filter_map(|prim| match prim {
+                    Prim::Text { layout, .. } => Some(
+                        layout
+                            .pieces
+                            .iter()
+                            .map(|p| p.shaped.text.as_ref())
+                            .collect::<String>(),
+                    ),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let collect_rich_text = |body: &BlockBody| -> String {
+            let mut out = String::new();
+            for prim in &body.prims {
+                if let Prim::Rich { layout, .. } = prim {
+                    layout.append_accessibility_text(&mut out);
+                }
+            }
+            out
+        };
+
+        let banner_clip = |body: &BlockBody| -> Option<FlowRect> {
+            body.prims.iter().find_map(|prim| match prim {
+                Prim::Image { clip, rect, .. } => Some(clip.unwrap_or(*rect)),
+                _ => None,
+            })
+        };
+
+        let card_bg = |body: &BlockBody| -> Option<ui::Hsla> {
+            body.prims.iter().find_map(|prim| match prim {
+                Prim::Quad { fill, .. } => *fill,
+                _ => None,
+            })
+        };
+
+        let platform = ui::HeadlessPlatform::new(800, 400, 1.0);
+        let _ = ui::Application::with_platform(platform).run_embedded(move |cx| {
+            use ui::AppContext as _;
+            crate::register_bundled_fonts(cx).unwrap();
+            let window = cx
+                .open_window(ui::WindowOptions::default(), |_, cx| cx.new(|_| ui::Empty))
+                .unwrap();
+            let _ = window.update(cx, |_, window, _| {
+                let empty_titles = std::collections::BTreeMap::new();
+                let images = std::collections::HashMap::new();
+                let palette = crate::theme::Palette::new(crate::theme::PlaygroundTheme::Light);
+
+                let layout_with =
+                    |flow: &mut crate::block_flow::BlockFlow,
+                     snap: &PageSnapshot,
+                     dir: Option<&dyn WorkspaceDocDirectory>,
+                     width: f32,
+                     direction: ui::Direction| {
+                        let input = crate::block_flow::FlowInput {
+                            typography: Default::default(),
+                            snapshot: snap,
+                            width,
+                            theme: crate::theme::PlaygroundTheme::Light,
+                            page_titles: &empty_titles,
+                            images: &images,
+                            pdf_previews: None,
+                            doc_directory: dir,
+                            equation_draft: None,
+                            env_rev: 1,
+                            direction,
+                            locale: ui_i18n::Locale::En,
+                            form_factor: crate::capabilities::FormFactor::Desktop,
+                            default_code_line_numbers: None,
+                            utc_offset_minutes: 0,
+                            utc_offset_at: None,
+                        };
+                        flow.layout(&input, window)
+                            .block("embed-synced-1")
+                            .expect("embed-synced-1")
+                            .body
+                            .clone()
+                    };
+                let layout_once =
+                    |flow: &mut crate::block_flow::BlockFlow,
+                     snap: &PageSnapshot,
+                     dir: Option<&dyn WorkspaceDocDirectory>| {
+                        layout_with(flow, snap, dir, 640.0, ui::Direction::Ltr)
+                    };
+
+                // 1. Active -> trashed (only `doc_presence` flips, `doc_preview` unchanged) -> restored.
+                let host_snap = make_synced_host("doc:spec");
+                let toggle_dir = ToggleTrashDirectory {
+                    target_id: EditorDocId::new("doc:spec"),
+                    trashed: AtomicBool::new(false),
+                    display_mode: AtomicU8::new(1),
+                    preview: EditorDocPreview {
+                        title: "Archived Spec".into(),
+                        snippet: "Live body summary".into(),
+                        updated_at_ms: 1_795_703_400_000,
+                        revision: 3,
+                    },
+                    snapshot: Arc::new(make_target_snapshot("doc:spec", "Live synced paragraph")),
+                    middle_id: Some(EditorDocId::new("doc:middle")),
+                    middle_snapshot: Some(Arc::new(make_synced_host("doc:spec"))),
+                };
+                let mut flow = crate::block_flow::BlockFlow::new();
+                let active_body = layout_once(&mut flow, &host_snap, Some(&toggle_dir));
+                assert_eq!(collect_rich_text(&active_body), "Live synced paragraph");
+                assert!(banner_clip(&active_body).is_none());
+
+                // Move target doc to trash without changing `doc_preview` or `env_rev`.
+                toggle_dir.trashed.store(true, Ordering::Relaxed);
+                let trashed_cached = layout_once(&mut flow, &host_snap, Some(&toggle_dir));
+                let mut cold_flow = crate::block_flow::BlockFlow::new();
+                let trashed_cold = layout_once(&mut cold_flow, &host_snap, Some(&toggle_dir));
+                for (label, body) in [("cached", &trashed_cached), ("cold", &trashed_cold)] {
+                    assert_eq!(body.height, 80.0, "{label}: deleted card must be 80px tall");
+                    assert_eq!(
+                        card_bg(body),
+                        Some(palette.background_secondary),
+                        "{label}: deleted card must use background_secondary"
+                    );
+                    let texts = collect_plain_texts(body);
+                    assert!(
+                        texts.iter().any(|t| t.contains("Archived Spec")),
+                        "{label}: expected preserved title, got {texts:?}"
+                    );
+                    assert!(
+                        texts.iter().any(|t| t == "This linked doc is deleted."),
+                        "{label}: expected deleted notice, got {texts:?}"
+                    );
+                    assert!(
+                        !texts.iter().any(|t| t.starts_with("Updated")),
+                        "{label}: deleted card must hide date row, got {texts:?}"
+                    );
+                    assert!(
+                        collect_rich_text(body).is_empty(),
+                        "{label}: deleted card must not render live body"
+                    );
+                    let clip = banner_clip(body).expect("deleted card must draw banner");
+                    assert_eq!(clip.w, 204.0, "{label}: banner width");
+                    assert_eq!(clip.h, 66.0, "{label}: banner height");
+                    // Text area must keep a 12px gap before the 204px banner.
+                    let note_clip = body
+                        .prims
+                        .iter()
+                        .filter_map(|p| match p {
+                            Prim::Text { clip: Some(r), .. } => Some(*r),
+                            _ => None,
+                        })
+                        .next_back()
+                        .expect("note clip");
+                    assert_eq!(
+                        clip.x - (note_clip.x + note_clip.w),
+                        12.0,
+                        "{label}: expected 12px gap between text and banner"
+                    );
+                }
+
+                // Restore from trash without changing `doc_preview` or `env_rev`.
+                toggle_dir.trashed.store(false, Ordering::Relaxed);
+                let restored_body = layout_once(&mut flow, &host_snap, Some(&toggle_dir));
+                assert_eq!(collect_rich_text(&restored_body), "Live synced paragraph");
+                assert!(banner_clip(&restored_body).is_none());
+
+                // 2. Nested A -> B -> C invalidation for DocPresence and doc_display icon changes.
+                let nested_host = make_synced_host("doc:middle");
+                let mut nested_flow = crate::block_flow::BlockFlow::new();
+                let nested_live = layout_once(&mut nested_flow, &nested_host, Some(&toggle_dir));
+                assert_eq!(collect_rich_text(&nested_live), "Live synced paragraph");
+
+                toggle_dir.trashed.store(true, Ordering::Relaxed);
+                toggle_dir.display_mode.store(0, Ordering::Relaxed);
+                let nested_deleted_none =
+                    layout_once(&mut nested_flow, &nested_host, Some(&toggle_dir));
+                assert!(
+                    collect_plain_texts(&nested_deleted_none)
+                        .iter()
+                        .any(|t| t == "This linked doc is deleted.")
+                );
+                let icon_svg = |body: &BlockBody| -> Option<String> {
+                    body.prims.iter().find_map(|p| match p {
+                        Prim::Icon { icon, .. } => Some(icon.svg_str().to_owned()),
+                        _ => None,
+                    })
+                };
+                toggle_dir.display_mode.store(2, Ordering::Relaxed);
+                let nested_deleted_edgeless =
+                    layout_once(&mut nested_flow, &nested_host, Some(&toggle_dir));
+                let mut cold_nested = crate::block_flow::BlockFlow::new();
+                let nested_deleted_edgeless_cold =
+                    layout_once(&mut cold_nested, &nested_host, Some(&toggle_dir));
+                assert_eq!(
+                    icon_svg(&nested_deleted_edgeless),
+                    icon_svg(&nested_deleted_edgeless_cold)
+                );
+                assert_ne!(
+                    icon_svg(&nested_deleted_none),
+                    icon_svg(&nested_deleted_edgeless),
+                    "nested synced doc must invalidate icon when C's doc_display flips Page -> Edgeless"
+                );
+                toggle_dir.trashed.store(false, Ordering::Relaxed);
+                let nested_restored =
+                    layout_once(&mut nested_flow, &nested_host, Some(&toggle_dir));
+                assert_eq!(collect_rich_text(&nested_restored), "Live synced paragraph");
+
+                // 3. Hard-deleted unknown ID in a populated directory falls back to "Deleted page".
+                let mut populated_dir = InMemoryDocDirectory::new();
+                populated_dir.upsert(EditorDocSummary {
+                    id: EditorDocId::new("doc:other"),
+                    title: "Other Live Doc".into(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 1_000,
+                });
+                let missing_host = make_synced_host("doc:hard-deleted");
+                let mut hard_flow = crate::block_flow::BlockFlow::new();
+                let hard_body = layout_once(&mut hard_flow, &missing_host, Some(&populated_dir));
+                assert_eq!(hard_body.height, 80.0);
+                let hard_texts = collect_plain_texts(&hard_body);
+                assert!(
+                    hard_texts.iter().any(|t| t == "Deleted page"),
+                    "hard-deleted doc must fall back to Deleted page, got {hard_texts:?}"
+                );
+                assert!(
+                    hard_texts
+                        .iter()
+                        .any(|t| t == "This linked doc is deleted."),
+                    "hard-deleted doc must show deleted notice, got {hard_texts:?}"
+                );
+                assert!(!hard_texts.iter().any(|t| t.starts_with("Updated")));
+                assert_eq!(
+                    banner_clip(&hard_body).map(|r| (r.w, r.h)),
+                    Some((204.0, 66.0))
+                );
+
+                // 4. InMemoryDocDirectory with only snapshot+preview (no upsert) stays Live.
+                let mut snap_only_dir = InMemoryDocDirectory::new();
+                snap_only_dir.upsert_preview(
+                    EditorDocId::new("doc:spec"),
+                    EditorDocPreview {
+                        title: "Snapshot Only".into(),
+                        snippet: String::new(),
+                        updated_at_ms: 1_000,
+                        revision: 1,
+                    },
+                );
+                snap_only_dir.upsert_snapshot(
+                    EditorDocId::new("doc:spec"),
+                    Arc::new(make_target_snapshot("doc:spec", "Snapshot only body")),
+                );
+                assert_eq!(
+                    snap_only_dir.doc_presence(&EditorDocId::new("doc:spec")),
+                    DocPresence::Live
+                );
+                let mut snap_only_flow = crate::block_flow::BlockFlow::new();
+                let snap_only_body =
+                    layout_once(&mut snap_only_flow, &host_snap, Some(&snap_only_dir));
+                assert_eq!(collect_rich_text(&snap_only_body), "Snapshot only body");
+
+                // 5. Empty `InMemoryDocDirectory` fixture stays Unknown and not deleted.
+                let empty_dir = InMemoryDocDirectory::new();
+                assert_eq!(
+                    empty_dir.doc_presence(&EditorDocId::new("doc:hard-deleted")),
+                    DocPresence::Unknown
+                );
+                let mut empty_flow = crate::block_flow::BlockFlow::new();
+                let empty_body = layout_once(&mut empty_flow, &missing_host, Some(&empty_dir));
+                let empty_texts = collect_plain_texts(&empty_body);
+                assert!(
+                    !empty_texts
+                        .iter()
+                        .any(|t| t == "This linked doc is deleted."),
+                    "empty fixture must not misclassify as deleted: {empty_texts:?}"
+                );
+                assert!(banner_clip(&empty_body).is_none());
+
+                // 6. Narrow widths (20px, 291px) clamp every primitive inside [0, width] in LTR & RTL.
+                for direction in [ui::Direction::Ltr, ui::Direction::Rtl] {
+                    for width in [20.0_f32, 291.0_f32] {
+                        let mut narrow_flow = crate::block_flow::BlockFlow::new();
+                        let body = layout_with(
+                            &mut narrow_flow,
+                            &missing_host,
+                            Some(&populated_dir),
+                            width,
+                            direction,
+                        );
+                        assert_eq!(body.height, 80.0);
+                        for prim in &body.prims {
+                            match prim {
+                                Prim::Icon { rect, .. } => {
+                                    assert!(rect.x >= 0.0 && rect.x + rect.w <= width + 1e-3,
+                                        "{direction:?} w={width}: icon out of bounds {rect:?}");
+                                }
+                                Prim::Text { x, clip, .. } => {
+                                    assert!(*x >= 0.0 && *x <= width + 1e-3,
+                                        "{direction:?} w={width}: text x={x} out of bounds");
+                                    if let Some(c) = clip {
+                                        assert!(c.x >= 0.0 && c.x + c.w <= width + 1e-3,
+                                            "{direction:?} w={width}: text clip out of bounds {c:?}");
+                                    }
+                                }
+                                Prim::Image { clip: Some(c), .. } => {
+                                    assert!(c.x >= 0.0 && c.x + c.w <= width + 1e-3,
+                                        "{direction:?} w={width}: banner clip out of bounds {c:?}");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+
+                // 7. `retain_and_upsert_docs` removes stale snapshot/preview/display for hard-deleted docs
+                //    while keeping standalone unregistered snapshots intact.
+                let mut sync_dir = InMemoryDocDirectory::new();
+                let doc_a = EditorDocId::new("doc:a");
+                let doc_b = EditorDocId::new("doc:b");
+                let standalone_id = EditorDocId::new("doc:standalone");
+                sync_dir.upsert(EditorDocSummary {
+                    id: doc_a.clone(),
+                    title: "Doc A".into(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 1_000,
+                });
+                sync_dir.upsert(EditorDocSummary {
+                    id: doc_b.clone(),
+                    title: "Doc B".into(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 1_000,
+                });
+                sync_dir.upsert_preview(
+                    doc_b.clone(),
+                    EditorDocPreview {
+                        title: "Doc B".into(),
+                        snippet: "Old B summary".into(),
+                        updated_at_ms: 1_000,
+                        revision: 1,
+                    },
+                );
+                sync_dir.set_doc_display(
+                    doc_b.clone(),
+                    EditorDocDisplay {
+                        mode: EditorDocMode::Page,
+                        journal: None,
+                    },
+                );
+                sync_dir.upsert_snapshot(
+                    doc_b.clone(),
+                    Arc::new(make_target_snapshot("doc:b", "Old B body")),
+                );
+                sync_dir.upsert_snapshot(
+                    standalone_id.clone(),
+                    Arc::new(make_target_snapshot("doc:standalone", "Standalone body")),
+                );
+                let host_b = make_synced_host("doc:b");
+                let mut hot_sync = crate::block_flow::BlockFlow::new();
+                let live_b = layout_once(&mut hot_sync, &host_b, Some(&sync_dir));
+                assert_eq!(collect_rich_text(&live_b), "Old B body");
+                assert!(!live_b.deleted_embed_card);
+
+                // Hard-delete B by syncing only A.
+                sync_dir.retain_and_upsert_docs([EditorDocSummary {
+                    id: doc_a.clone(),
+                    title: "Doc A".into(),
+                    mode: EditorDocMode::Page,
+                    updated_at_ms: 1_000,
+                }]);
+                assert_eq!(sync_dir.doc_presence(&doc_b), DocPresence::Deleted);
+                assert!(sync_dir.doc_snapshot(&doc_b).is_none());
+                assert!(
+                    sync_dir.doc_snapshot(&standalone_id).is_some(),
+                    "standalone snapshot never registered in docs must survive retain_and_upsert_docs"
+                );
+                let hot_del_b = layout_once(&mut hot_sync, &host_b, Some(&sync_dir));
+                let mut cold_sync = crate::block_flow::BlockFlow::new();
+                let cold_del_b = layout_once(&mut cold_sync, &host_b, Some(&sync_dir));
+                for (label, body) in [("hot", &hot_del_b), ("cold", &cold_del_b)] {
+                    assert!(
+                        body.deleted_embed_card,
+                        "{label}: expected deleted_embed_card"
+                    );
+                    assert_eq!(body.height, 80.0, "{label}: expected 80px deleted card");
+                    assert!(
+                        collect_rich_text(body).is_empty(),
+                        "{label}: must not render old body"
+                    );
+                    let texts = collect_plain_texts(body);
+                    assert!(
+                        texts.iter().any(|t| t == "Doc B")
+                            && texts.iter().any(|t| t == "This linked doc is deleted."),
+                        "{label}: removed doc with cached preview must show deleted card: {texts:?}"
+                    );
+                }
+
+                // Re-register B with new body and confirm hot & cold both recover.
+                sync_dir.retain_and_upsert_docs([
+                    EditorDocSummary {
+                        id: doc_a,
+                        title: "Doc A".into(),
+                        mode: EditorDocMode::Page,
+                        updated_at_ms: 1_000,
+                    },
+                    EditorDocSummary {
+                        id: doc_b.clone(),
+                        title: "Doc B Restored".into(),
+                        mode: EditorDocMode::Page,
+                        updated_at_ms: 2_000,
+                    },
+                ]);
+                sync_dir.upsert_snapshot(
+                    doc_b,
+                    Arc::new(make_target_snapshot("doc:b", "Restored B body")),
+                );
+                let hot_restored_b = layout_once(&mut hot_sync, &host_b, Some(&sync_dir));
+                let mut cold_sync_after = crate::block_flow::BlockFlow::new();
+                let cold_restored_b = layout_once(&mut cold_sync_after, &host_b, Some(&sync_dir));
+                assert_eq!(collect_rich_text(&hot_restored_b), "Restored B body");
+                assert_eq!(collect_rich_text(&cold_restored_b), "Restored B body");
+                assert!(!hot_restored_b.deleted_embed_card);
             });
         });
     }

@@ -286,6 +286,7 @@ impl FlowPass<'_> {
 
                 let mut body = BlockBody {
                     kind: FlowKind::Attachment,
+                    deleted_embed_card: false,
                     width,
                     height: total_h,
                     margin_top: CARD_BLOCK_MARGIN,
@@ -404,6 +405,7 @@ impl FlowPass<'_> {
             ];
             let mut body = BlockBody {
                 kind: FlowKind::Attachment,
+                deleted_embed_card: false,
                 width,
                 height: total_h,
                 margin_top: CARD_BLOCK_MARGIN,
@@ -469,6 +471,7 @@ impl FlowPass<'_> {
             .to_string();
         let mut body = BlockBody {
             kind: FlowKind::Attachment,
+            deleted_embed_card: false,
             width,
             height: card_h,
             margin_top: CARD_BLOCK_MARGIN,

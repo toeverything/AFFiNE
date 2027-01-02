@@ -214,17 +214,17 @@ fn hash_node_refs(
             visited.insert(host_doc_id.to_string());
             let is_cycle = visited.contains(page_id);
             let depth_exceeded = embed_depth >= MAX_SYNCED_RECURSION_DEPTH;
+            let id = EditorDocId::from(page_id.as_str());
+            let state_sig = super::embed_blocks::synced_doc_state_signature(dir, &id);
             if nested {
                 let h = hasher.get_or_insert_with(DefaultHasher::new);
-                let id = EditorDocId::from(page_id.as_str());
-                (page_id, is_cycle, depth_exceeded).hash(h);
+                (page_id, is_cycle, depth_exceeded, state_sig).hash(h);
                 dir.doc_preview(&id).map(|p| (p.revision, p.title)).hash(h);
                 dir.doc_snapshot(&id).is_some().hash(h);
             }
-            if depth_exceeded || is_cycle {
+            if depth_exceeded || is_cycle || state_sig.0 == crate::directory::DocPresence::Deleted {
                 return;
             }
-            let id = EditorDocId::from(page_id.as_str());
             let Some(target_snap) = dir.doc_snapshot(&id) else {
                 return;
             };

@@ -453,6 +453,10 @@ impl WorkspaceDocDirectory for DesktopDirectory {
         self.catalog.borrow().docs.has_doc(id)
     }
 
+    fn doc_presence(&self, id: &EditorDocId) -> blocksuite_editor::directory::DocPresence {
+        self.catalog.borrow().docs.doc_presence(id)
+    }
+
     fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
         self.catalog.borrow().docs.query_linked_docs(req)
     }

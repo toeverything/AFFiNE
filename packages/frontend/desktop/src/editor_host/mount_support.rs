@@ -49,6 +49,10 @@ impl WorkspaceDocDirectory for ReadonlyPreviewDirectory {
         self.0.has_doc(id)
     }
 
+    fn doc_presence(&self, id: &EditorDocId) -> blocksuite_editor::directory::DocPresence {
+        self.0.doc_presence(id)
+    }
+
     fn query_linked_docs(&self, request: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
         self.0.query_linked_docs(request)
     }

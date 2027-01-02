@@ -226,6 +226,7 @@ impl FlowPass<'_> {
         if self.visited_embeds.contains(SURFACE_REF_CYCLE_SENTINEL) {
             return BlockBody {
                 kind: FlowKind::SurfaceRef,
+                deleted_embed_card: false,
                 width,
                 height: 0.0,
                 margin_top: 0.0,
@@ -482,6 +483,7 @@ impl FlowPass<'_> {
 
         let mut body = BlockBody {
             kind: FlowKind::SurfaceRef,
+            deleted_embed_card: false,
             width,
             height: card_h,
             margin_top: SURFACE_REF_MARGIN,

@@ -74,6 +74,17 @@ pub struct EditorDocSummary {
     pub updated_at_ms: i64,
 }
 
+/// Lifecycle presence of a document in a [`WorkspaceDocDirectory`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DocPresence {
+    /// The document exists outside the trash.
+    Live,
+    /// The document is in the trash or permanently removed from the workspace.
+    Deleted,
+    /// Presence cannot be determined (unpopulated fixture or transient storage error).
+    Unknown,
+}
+
 /// Read-only preview metadata rendered inside `affine:embed-linked-doc` cards.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EditorDocPreview {
@@ -180,6 +191,19 @@ pub trait WorkspaceDocDirectory {
     /// Returns true if the directory contains the document outside the trash.
     fn has_doc(&self, id: &EditorDocId) -> bool {
         self.doc_preview(id).is_some()
+    }
+
+    /// Returns the lifecycle presence of `id` in the workspace.
+    ///
+    /// The default returns [`DocPresence::Live`] when [`Self::has_doc`] or [`Self::doc_snapshot`]
+    /// resolves, and [`DocPresence::Unknown`] otherwise so unpopulated fixtures and storage errors
+    /// are never misclassified as deleted.
+    fn doc_presence(&self, id: &EditorDocId) -> DocPresence {
+        if self.has_doc(id) || self.doc_snapshot(id).is_some() {
+            DocPresence::Live
+        } else {
+            DocPresence::Unknown
+        }
     }
 
     /// Read-only summary (title, body snippet, updated timestamp, revision) for an embedded
@@ -392,6 +416,19 @@ impl InMemoryDocDirectory {
                 incoming.insert(id.clone(), pending_doc.clone());
             }
         }
+        let removed_ids: Vec<EditorDocId> = self
+            .docs
+            .keys()
+            .filter(|id| !incoming.contains_key(*id))
+            .cloned()
+            .collect();
+        // Evict stale body snapshots for docs removed from `self.docs` so `doc_presence`
+        // reports `Deleted` and synced embeds stop rendering old body content. Keep `previews`
+        // and `displays` intact so removed/trashed cards and database peek retain title/icon
+        // metadata (matching `CatalogDocs`, `MobileShellDocDirectory`, and `StoreBackedDocDirectory`).
+        for id in &removed_ids {
+            self.snapshots.remove(id);
+        }
         self.docs = incoming;
     }
 
@@ -448,6 +485,16 @@ impl InMemoryDocDirectory {
 impl WorkspaceDocDirectory for InMemoryDocDirectory {
     fn has_doc(&self, id: &EditorDocId) -> bool {
         self.docs.contains_key(id)
+    }
+
+    fn doc_presence(&self, id: &EditorDocId) -> DocPresence {
+        if self.docs.contains_key(id) || self.snapshots.contains_key(id) {
+            DocPresence::Live
+        } else if !self.docs.is_empty() {
+            DocPresence::Deleted
+        } else {
+            DocPresence::Unknown
+        }
     }
 
     fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {

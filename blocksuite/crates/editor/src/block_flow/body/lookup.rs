@@ -757,6 +757,7 @@ mod tests {
         });
         Rc::new(BlockBody {
             kind: FlowKind::Divider,
+            deleted_embed_card: false,
             width: 100.0,
             height,
             margin_top: 0.0,

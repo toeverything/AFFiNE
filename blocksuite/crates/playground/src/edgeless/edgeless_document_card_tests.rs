@@ -510,3 +510,243 @@ fn media_card_alias_wheel_keeps_canvas_still_inside_and_pans_outside() {
         "title wheel must keep both canvas position and alias anchor"
     );
 }
+
+#[test]
+fn active_note_deleted_synced_doc_card_selects_only_and_overlay_scene_skips_presence_scan() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use blocksuite_editor::directory::{
+        DirectoryError, DocPresence, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode,
+        EditorDocPreview, EditorDocSummary, InMemoryDocDirectory, WorkspaceDocDirectory,
+    };
+    use blocksuite_playground_doc::schema::BlockSpec;
+    use ui::Modifiers;
+
+    use super::active_note_interaction_tests::{
+        center, click_pt, enter_note_edit, new_page_doc, spawn_edgeless_view,
+    };
+    use crate::{HOME_PAGE_ID, PlaygroundMode, PlaygroundTheme};
+
+    struct CountingPresenceDir {
+        inner: InMemoryDocDirectory,
+        presence_calls: Arc<AtomicUsize>,
+    }
+
+    impl WorkspaceDocDirectory for CountingPresenceDir {
+        fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
+            self.inner.query_linked_docs(req)
+        }
+
+        fn rename_doc_title(
+            &mut self,
+            id: &EditorDocId,
+            title: &str,
+        ) -> Result<EditorDocSummary, DirectoryError> {
+            self.inner.rename_doc_title(id, title)
+        }
+
+        fn create_linked_doc(
+            &mut self,
+            title: &str,
+            mode: EditorDocMode,
+            intent_id: Option<&str>,
+        ) -> Result<EditorDocSummary, DirectoryError> {
+            self.inner.create_linked_doc(title, mode, intent_id)
+        }
+
+        fn has_create_intent(&self, intent_id: &str) -> bool {
+            self.inner.has_create_intent(intent_id)
+        }
+
+        fn is_create_intent_linked(&self, intent_id: &str) -> bool {
+            self.inner.is_create_intent_linked(intent_id)
+        }
+
+        fn mark_create_intent_linked(&mut self, intent_id: &str) {
+            self.inner.mark_create_intent_linked(intent_id);
+        }
+
+        fn mark_doc_root_registered(&mut self, id: &EditorDocId) {
+            self.inner.mark_doc_root_registered(id);
+        }
+
+        fn doc_presence(&self, id: &EditorDocId) -> DocPresence {
+            self.presence_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.doc_presence(id)
+        }
+
+        fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
+            self.inner.doc_preview(id)
+        }
+
+        fn doc_snapshot(
+            &self,
+            id: &EditorDocId,
+        ) -> Option<Arc<blocksuite_playground_doc::read::PageSnapshot>> {
+            self.inner.doc_snapshot(id)
+        }
+    }
+
+    let mut doc = new_page_doc("active-note-deleted-synced-card", 81);
+    let _ = doc
+        .workspace
+        .page_mut(HOME_PAGE_ID)
+        .unwrap()
+        .structural_edit(300, |p| {
+            p.add_block(
+                "note-synced",
+                BlockSpec::Note {
+                    xywh: Some("[0,0,640,480]".into()),
+                },
+                Some("root"),
+                None,
+                300,
+            )?;
+            p.add_block(
+                "synced-del",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "doc:gone".into(),
+                    caption: "Deleted caption".into(),
+                },
+                Some("note-synced"),
+                None,
+                300,
+            )?;
+            p.add_block(
+                "synced-live",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "doc:other".into(),
+                    caption: String::new(),
+                },
+                Some("note-synced"),
+                None,
+                300,
+            )?;
+            Ok(())
+        });
+
+    let (platform, app, win, hw) = spawn_edgeless_view(doc, PlaygroundTheme::Light);
+    let presence_calls = Arc::new(AtomicUsize::new(0));
+    let mut inner = InMemoryDocDirectory::new();
+    inner.upsert(EditorDocSummary {
+        id: EditorDocId::new("doc:other"),
+        title: "Other".into(),
+        mode: EditorDocMode::Page,
+        updated_at_ms: 1_000,
+    });
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
+            v.set_doc_directory(Box::new(CountingPresenceDir {
+                inner,
+                presence_calls: Arc::clone(&presence_calls),
+            }));
+            cx.notify();
+        })
+        .unwrap();
+    });
+
+    enter_note_edit(
+        &app,
+        win,
+        &hw,
+        &platform,
+        "note-synced",
+        (-80.0, -50.0),
+        1.0,
+    );
+    let snap = frame(&app, win, &hw);
+    let del_card = snap.elements["page.block.synced-del.embed_card"].bounds;
+    assert!(
+        (del_card.height - 80.0).abs() <= 1.0,
+        "deleted synced card hit rect must match 80px card body without caption: {del_card:?}"
+    );
+    let del_cap = snap.elements["page.block.synced-del.caption"].bounds;
+    assert!(
+        del_cap.y >= del_card.y + del_card.height - 0.5,
+        "caption must sit below the 80px card hit rect: card={del_card:?}, cap={del_cap:?}"
+    );
+
+    // Single-click and double-click on deleted card in active note: select only, never open.
+    let (dx, dy) = center(&del_card);
+    click_pt(&platform, &hw, dx, dy, 1, Modifiers::default());
+    click_pt(&platform, &hw, dx, dy, 2, Modifiers::default());
+    let (opened_after_del, selected_del) = app.update(|cx| {
+        let v = win.read(cx).unwrap();
+        (
+            v.last_opened_embed_doc.clone(),
+            v.editor.block_selection.iter().any(|id| id == "synced-del"),
+        )
+    });
+    assert!(selected_del, "deleted card click must select synced-del");
+    assert_eq!(
+        opened_after_del, None,
+        "deleted card double-click in active_note must not open doc"
+    );
+
+    // Readonly single-click on deleted card in active note: still must not open.
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
+            v.set_page_readonly(true, cx);
+        })
+        .unwrap();
+    });
+    let snap_ro = frame(&app, win, &hw);
+    let (rx, ry) = center(&snap_ro.elements["page.block.synced-del.embed_card"].bounds);
+    click_pt(&platform, &hw, rx, ry, 1, Modifiers::default());
+    let opened_ro = app.update(|cx| win.read(cx).unwrap().last_opened_embed_doc.clone());
+    assert_eq!(
+        opened_ro, None,
+        "deleted card readonly click in active_note must not open doc"
+    );
+
+    // Restore writable mode: positive control double-click on live card opens doc:other.
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
+            v.set_page_readonly(false, cx);
+        })
+        .unwrap();
+    });
+    let snap_live = frame(&app, win, &hw);
+    let (lx, ly) = center(&snap_live.elements["page.block.synced-live.embed_card"].bounds);
+    click_pt(&platform, &hw, lx, ly, 2, Modifiers::default());
+    let opened_live = app.update(|cx| win.read(cx).unwrap().last_opened_embed_doc.clone());
+    assert_eq!(
+        opened_live.as_deref(),
+        Some("doc:other"),
+        "live synced card double-click in active_note must still open doc:other"
+    );
+
+    // Zero O(N) scroll scan check: overlay_scene() must perform 0 doc_presence() calls.
+    app.update(|cx| {
+        win.update(cx, |v, _, cx| {
+            v.mode = PlaygroundMode::Page;
+            cx.notify();
+        })
+        .unwrap();
+    });
+    let _ = frame(&app, win, &hw);
+    app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            let layout = v.flow_layout().unwrap();
+            let page_snap = v.page_snapshot().unwrap();
+            let local_collapsed = v.flow.local_collapsed.clone();
+            presence_calls.store(0, Ordering::SeqCst);
+            let _scene = v.overlay_scene(
+                &page_snap,
+                &layout,
+                ui::Direction::Ltr,
+                None,
+                &local_collapsed,
+            );
+            assert_eq!(
+                presence_calls.load(Ordering::SeqCst),
+                0,
+                "overlay_scene() must not re-scan doc_presence() on every scroll frame"
+            );
+        })
+        .unwrap();
+    });
+}

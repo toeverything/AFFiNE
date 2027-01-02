@@ -442,6 +442,7 @@ impl super::FlowPass<'_> {
             let text_y = ((height - layout.height()) / 2.0).floor().max(pad_y);
             return BlockBody {
                 kind: FlowKind::Latex,
+                deleted_embed_card: false,
                 width,
                 height,
                 margin_top: CARD_BLOCK_MARGIN,
@@ -479,6 +480,7 @@ impl super::FlowPass<'_> {
                 let img_y = ((height - img_h) / 2.0).floor().max(pad_y);
                 BlockBody {
                     kind: FlowKind::Latex,
+                    deleted_embed_card: false,
                     width,
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
@@ -511,6 +513,7 @@ impl super::FlowPass<'_> {
                 let text_y = ((height - layout.height()) / 2.0).floor().max(pad_y);
                 BlockBody {
                     kind: FlowKind::Latex,
+                    deleted_embed_card: false,
                     width,
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
@@ -544,6 +547,7 @@ impl super::FlowPass<'_> {
                 let text_y = ((height - layout.height()) / 2.0).floor().max(pad_y);
                 BlockBody {
                     kind: FlowKind::Latex,
+                    deleted_embed_card: false,
                     width,
                     height,
                     margin_top: CARD_BLOCK_MARGIN,
@@ -602,6 +606,7 @@ impl super::FlowPass<'_> {
         let id_y = pad + title.height();
         BlockBody {
             kind: FlowKind::Unknown,
+            deleted_embed_card: false,
             width,
             height,
             margin_top: CARD_BLOCK_MARGIN,

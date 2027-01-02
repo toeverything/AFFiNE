@@ -243,6 +243,8 @@ pub enum AttachmentControls {
 #[derive(Clone)]
 pub struct BlockBody {
     pub kind: FlowKind,
+    /// True when this block rendered a deleted/trashed `EmbedSyncedDoc` card (select-only).
+    pub deleted_embed_card: bool,
     pub width: f32,
     pub height: f32,
     pub margin_top: f32,
@@ -592,6 +594,7 @@ mod tests {
         pub(crate) fn test_paragraph(width: f32, height: f32) -> Self {
             Self {
                 kind: FlowKind::Paragraph(ParagraphType::Text),
+                deleted_embed_card: false,
                 width,
                 height,
                 margin_top: 0.0,

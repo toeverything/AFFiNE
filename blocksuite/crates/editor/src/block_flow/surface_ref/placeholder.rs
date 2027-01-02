@@ -133,6 +133,7 @@ impl FlowPass<'_> {
 
         BlockBody {
             kind: FlowKind::SurfaceRef,
+            deleted_embed_card: false,
             width,
             height,
             margin_top: 10.0,

@@ -10,9 +10,9 @@ use std::{
 use affine_client::domain::CivilDate;
 use affine_store::directory::DocMode;
 use blocksuite_editor::directory::{
-    DirectoryError, DocQueryPage, DocQueryRequest, EditorDocDisplay, EditorDocId, EditorDocMode,
-    EditorDocPreview, EditorDocSummary, JournalDay, RankedDocView, WorkspaceDocDirectory,
-    query_ranked_slice,
+    DirectoryError, DocPresence, DocQueryPage, DocQueryRequest, EditorDocDisplay, EditorDocId,
+    EditorDocMode, EditorDocPreview, EditorDocSummary, JournalDay, RankedDocView,
+    WorkspaceDocDirectory, query_ranked_slice,
 };
 use blocksuite_playground_doc::{read::PageSnapshot, session::PageDocSession};
 
@@ -44,7 +44,7 @@ struct PackedTable {
     pending_displays: BTreeMap<String, (EditorDocDisplay, String)>,
 }
 
-type DisplayRow<'a> = (&'a str, EditorDocDisplay, &'a str);
+type DisplayRow<'a> = (&'a str, EditorDocDisplay, &'a str, bool);
 
 impl PackedTable {
     fn clear(&mut self) {
@@ -96,13 +96,14 @@ impl PackedTable {
                     &self.text[doc.id.clone()],
                     doc.display,
                     &self.text[doc.title.clone()],
+                    doc.trashed,
                 )
             })
             .peekable();
         let mut pending = self
             .pending_displays
             .iter()
-            .map(|(id, (display, title))| (id.as_str(), *display, title.as_str()))
+            .map(|(id, (display, title))| (id.as_str(), *display, title.as_str(), false))
             .peekable();
         std::iter::from_fn(move || match (rows.peek(), pending.peek()) {
             (Some(a), Some(b)) => match a.0.cmp(b.0) {
@@ -432,6 +433,21 @@ impl WorkspaceDocDirectory for CatalogDocs {
     fn has_doc(&self, id: &EditorDocId) -> bool {
         self.pending.contains_key(id.as_str())
             || self.table.get(id.as_str()).is_some_and(|doc| !doc.trashed)
+    }
+
+    fn doc_presence(&self, id: &EditorDocId) -> DocPresence {
+        if self.pending.contains_key(id.as_str())
+            || self.table.get(id.as_str()).is_some_and(|doc| !doc.trashed)
+        {
+            DocPresence::Live
+        } else if self.table.get(id.as_str()).is_some_and(|doc| doc.trashed)
+            || !self.table.entries.is_empty()
+            || !self.pending.is_empty()
+        {
+            DocPresence::Deleted
+        } else {
+            DocPresence::Unknown
+        }
     }
 
     fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
@@ -856,8 +872,8 @@ mod tests {
             BTreeSet::from([loaded.clone()])
         );
 
-        // A new day and a mode change share one display notification. A trashed document keeps
-        // its title and display for references, so the trash changes no display.
+        // A new day, a mode change, and a trash toggle share one display notification so
+        // embedded synced-doc cards invalidate their layout caches when a target enters trash.
         let trashed_id = ids[2].as_str();
         store.docs.get_mut(trashed_id).unwrap().meta.trashed = true;
         let mode_id = ids[3].as_str();
@@ -875,6 +891,7 @@ mod tests {
                 "doc-journal-today".to_owned(),
                 cold.as_str().to_owned(),
                 ids[1].as_str().to_owned(),
+                trashed_id.to_owned(),
                 mode_id.to_owned(),
                 pending.id.as_str().to_owned(),
             ])
@@ -888,6 +905,19 @@ mod tests {
         let trashed = EditorDocId::new(trashed_id);
         let trashed_meta = &store.get_doc(trashed_id).unwrap().meta;
         assert!(!directory.has_doc(&trashed));
+        assert_eq!(directory.doc_presence(&trashed), DocPresence::Deleted);
+        assert_eq!(
+            directory.doc_presence(&EditorDocId::new("doc:never-existed")),
+            DocPresence::Deleted
+        );
+        assert_eq!(
+            directory.doc_presence(&EditorDocId::new(mode_id)),
+            DocPresence::Live
+        );
+        assert_eq!(
+            CatalogDocs::default().doc_presence(&EditorDocId::new("doc:unpopulated")),
+            DocPresence::Unknown
+        );
         assert_eq!(
             directory.doc_preview(&trashed).map(|preview| preview.title),
             Some(trashed_meta.title.clone())
@@ -914,7 +944,11 @@ mod tests {
 
         store.docs.get_mut(trashed_id).unwrap().meta.trashed = false;
         store.touch_meta();
-        assert!(directory.refresh_changes(&store).1.is_empty());
+        assert_eq!(
+            directory.refresh_changes(&store).1,
+            BTreeSet::from([trashed_id.to_owned()])
+        );
+        assert_eq!(directory.doc_presence(&trashed), DocPresence::Live);
         let mut swapped = DocMap::new();
         for (id, mut entry) in std::mem::take(&mut store.docs) {
             if id == mode_id {

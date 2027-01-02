@@ -199,6 +199,7 @@ impl FlowPass<'_> {
         let plain = flow_layout.shared_plain(text);
         let mut body = BlockBody {
             kind: FlowKind::Code,
+            deleted_embed_card: false,
             width,
             height,
             margin_top: CARD_BLOCK_MARGIN,
@@ -359,6 +360,7 @@ impl FlowPass<'_> {
 
         let mut body = BlockBody {
             kind: FlowKind::Image,
+            deleted_embed_card: false,
             width,
             height: h,
             margin_top: CARD_BLOCK_MARGIN,

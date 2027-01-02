@@ -6610,6 +6610,9 @@ pub(crate) mod tests {
             fn mark_doc_root_registered(&mut self, id: &directory::EditorDocId) {
                 self.0.borrow_mut().mark_doc_root_registered(id);
             }
+            fn doc_presence(&self, id: &directory::EditorDocId) -> directory::DocPresence {
+                self.0.borrow().doc_presence(id)
+            }
         }
 
         let shared_dir = Rc::new(RefCell::new(directory::InMemoryDocDirectory::new()));

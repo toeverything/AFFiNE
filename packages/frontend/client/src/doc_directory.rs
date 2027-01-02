@@ -592,18 +592,38 @@ impl WorkspaceDocDirectory for StoreBackedDocDirectory {
         }
     }
 
-    fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
-        let doc_id = DocId::new(id.as_str()).ok()?;
-        let entry = self
-            .lock_directory()
+    fn has_doc(&self, id: &EditorDocId) -> bool {
+        let Ok(doc_id) = DocId::new(id.as_str()) else {
+            return false;
+        };
+        self.lock_directory()
             .get_doc(&doc_id)
             .ok()
             .flatten()
-            .filter(|e| !e.trashed)?;
+            .is_some_and(|e| !e.trashed)
+    }
+
+    fn doc_presence(&self, id: &EditorDocId) -> blocksuite_editor::directory::DocPresence {
+        let Ok(doc_id) = DocId::new(id.as_str()) else {
+            return blocksuite_editor::directory::DocPresence::Unknown;
+        };
+        match self.lock_directory().get_doc(&doc_id) {
+            Ok(Some(entry)) if !entry.trashed => blocksuite_editor::directory::DocPresence::Live,
+            Ok(Some(_)) | Ok(None) => blocksuite_editor::directory::DocPresence::Deleted,
+            Err(_) => blocksuite_editor::directory::DocPresence::Unknown,
+        }
+    }
+
+    fn doc_preview(&self, id: &EditorDocId) -> Option<EditorDocPreview> {
+        let doc_id = DocId::new(id.as_str()).ok()?;
+        let entry = self.lock_directory().get_doc(&doc_id).ok().flatten()?;
         let updated_at_ms = entry.updated_date_ms.unwrap_or(entry.create_date_ms);
-        let (revision, snippet) = self
-            .resolve_cached_preview(id.as_str())
-            .unwrap_or((1, String::new()));
+        let (revision, snippet) = if entry.trashed {
+            (1, String::new())
+        } else {
+            self.resolve_cached_preview(id.as_str())
+                .unwrap_or((1, String::new()))
+        };
         Some(EditorDocPreview {
             title: entry.title,
             snippet,
@@ -810,12 +830,22 @@ mod tests {
         let snap = dir.doc_snapshot(&created.id).expect("synced snapshot");
         assert!(snap.block("p1").is_some());
 
-        // Trashing the document hides both preview and snapshot.
+        // Trashing the document hides its snapshot and marks it Deleted, while retaining title
+        // metadata (empty snippet) so deleted/trashed synced-doc cards preserve the doc title.
         let store_doc_id = DocId::new(created.id.as_str()).unwrap();
         dir.lock_directory()
             .trash_doc(&store_doc_id, 2_000)
             .unwrap();
-        assert!(dir.doc_preview(&created.id).is_none());
+        assert!(!dir.has_doc(&created.id));
+        assert_eq!(
+            dir.doc_presence(&created.id),
+            blocksuite_editor::directory::DocPresence::Deleted
+        );
+        let trashed_preview = dir
+            .doc_preview(&created.id)
+            .expect("trashed title metadata");
+        assert_eq!(trashed_preview.title, "Mobile Spec");
+        assert!(trashed_preview.snippet.is_empty());
         assert!(dir.doc_snapshot(&created.id).is_none());
     }
 
@@ -1425,5 +1455,49 @@ mod tests {
                     .contains_key("unopened-doc")
             );
         }
+
+        assert!(session.directory().has_doc(&doc.id));
+        assert_eq!(
+            session.directory().doc_presence(&doc.id),
+            blocksuite_editor::directory::DocPresence::Live
+        );
+        let missing_id = EditorDocId::new("missing-doc-id");
+        assert!(!session.directory().has_doc(&missing_id));
+        assert_eq!(
+            session.directory().doc_presence(&missing_id),
+            blocksuite_editor::directory::DocPresence::Deleted
+        );
+        assert!(
+            session.directory().doc_preview(&missing_id).is_none(),
+            "hard-deleted unknown ID must have no preview"
+        );
+        assert_eq!(
+            session.directory().doc_presence(&EditorDocId::new("")),
+            blocksuite_editor::directory::DocPresence::Unknown
+        );
+        session.trash_document(&doc_id, 2_006).unwrap();
+        assert!(!session.directory().has_doc(&doc.id));
+        assert_eq!(
+            session.directory().doc_presence(&doc.id),
+            blocksuite_editor::directory::DocPresence::Deleted
+        );
+        assert_eq!(
+            session
+                .directory()
+                .doc_preview(&doc.id)
+                .map(|preview| preview.title),
+            Some("Renamed Arc".to_string()),
+            "trashed document must keep title metadata in doc_preview"
+        );
+        assert!(
+            session.directory().doc_snapshot(&doc.id).is_none(),
+            "trashed document must hide doc_snapshot"
+        );
+        session.restore_document(&doc_id, 2_007).unwrap();
+        assert!(session.directory().has_doc(&doc.id));
+        assert_eq!(
+            session.directory().doc_presence(&doc.id),
+            blocksuite_editor::directory::DocPresence::Live
+        );
     }
 }

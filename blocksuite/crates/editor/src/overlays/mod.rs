@@ -793,4 +793,337 @@ mod pane_dismissal_tests {
             }
         }
     }
+
+    #[test]
+    fn deleted_synced_doc_card_clicks_select_only_and_hit_box_excludes_caption() {
+        use std::{collections::BTreeMap, rc::Rc};
+
+        use blocksuite_playground_doc::read::{
+            BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText,
+        };
+        use ui::{AppContext as _, Bounds, Context, HeadlessPlatform, IntoElement, Render, Window};
+
+        use crate::{
+            block_flow::{BlockFlow, FlowInput, FormFactor},
+            directory::{EditorDocId, EditorDocMode, EditorDocSummary, InMemoryDocDirectory},
+        };
+
+        struct Host {
+            snapshot: PageSnapshot,
+            dir: InMemoryDocDirectory,
+            page_readonly: bool,
+            events: Vec<OverlayEvent>,
+            del_card_screen_rect: FlowRect,
+            del_card_height: f32,
+            del_block_height: f32,
+            del_flag: bool,
+            live_card_screen_rect: FlowRect,
+            live_flag: bool,
+        }
+
+        impl OverlayHost for Host {
+            fn block_url(&self, _: &str, _: &str) -> String {
+                String::new()
+            }
+
+            fn code_toolbar_target_is_current(&self, _: u64, _: &str, _: &str) -> bool {
+                false
+            }
+
+            fn callout_picker_target_is_current(&self, _: (u64, u64), _: &str, _: &str) -> bool {
+                false
+            }
+
+            fn code_menu_target_is_current(&self, _: u64, _: &str, _: &str, _: u64) -> bool {
+                false
+            }
+
+            fn code_menu_source(&self, _: u64, _: &str, _: &str) -> Option<(&str, &str)> {
+                None
+            }
+
+            fn dispatch_overlay(
+                &mut self,
+                event: OverlayEvent,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) {
+                self.events.push(event);
+            }
+        }
+
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let titles = BTreeMap::new();
+                let images = HashMap::new();
+                let mut flow = BlockFlow::new();
+                let input = FlowInput {
+                    typography: Default::default(),
+                    snapshot: &self.snapshot,
+                    width: 600.0,
+                    theme: PlaygroundTheme::Light,
+                    page_titles: &titles,
+                    images: &images,
+                    pdf_previews: None,
+                    doc_directory: Some(&self.dir),
+                    equation_draft: None,
+                    env_rev: 1,
+                    direction: Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                };
+                let layout = Rc::new(flow.layout(&input, window));
+                let geom = page_geometry(800.0);
+                let blk_del = layout.block("synced-del").expect("synced-del");
+                self.del_card_height = blk_del.body.content_height();
+                self.del_block_height = blk_del.body.height;
+                self.del_flag = blk_del.body.deleted_embed_card;
+                self.del_card_screen_rect = FlowRect::new(
+                    geom.column_x + blk_del.x,
+                    blk_del.y,
+                    blk_del.body.width,
+                    self.del_card_height,
+                );
+                let blk_live = layout.block("synced-live").expect("synced-live");
+                self.live_flag = blk_live.body.deleted_embed_card;
+                self.live_card_screen_rect = FlowRect::new(
+                    geom.column_x + blk_live.x,
+                    blk_live.y,
+                    blk_live.body.width,
+                    blk_live.body.content_height(),
+                );
+                let scene = OverlayScene {
+                    snapshot: &self.snapshot,
+                    surface_ref_owner: None,
+                    layout: &layout,
+                    geometry: geom,
+                    window: (800.0, 600.0),
+                    pane_origin: point(px(0.0), px(0.0)),
+                    bottom_inset: 0.0,
+                    bottom_toolbar_inset: 0.0,
+                    scroll_y: 0.0,
+                    direction: Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
+                    is_touch: false,
+                    focused_code_block: None,
+                    selected_code_block: None,
+                    selected_image_block: None,
+                    can_download_blobs: false,
+                    can_reload_attachment: false,
+                    selected_attachment_block: None,
+                    selected_bookmark_block: None,
+                    selected_embed_block: None,
+                    selected_callout_block: None,
+                    selected_latex_block: None,
+                    selection: None,
+                    selection_inside_callout: false,
+                    screen_transform: None,
+                    suppress_floating_format_buttons: false,
+                    page_readonly: self.page_readonly,
+                    local_collapsed: &BTreeSet::new(),
+                    topbar_height: 0.0,
+                    audio_ui: None,
+                };
+                let palette = PlaygroundTheme::Light.palette();
+                let mut overlays = Overlays::new();
+                let (_, children) = overlays.page_layer(&scene, &palette, 0.0, window, cx);
+                div().size_full().children(children)
+            }
+        }
+
+        let dispatch_click =
+            |headless: &ui::HeadlessWindow, pos: ui::Point<ui::Pixels>, click_count: usize| {
+                headless.dispatch_input(ui::PlatformInput::MouseDown(ui::MouseDownEvent {
+                    button: ui::MouseButton::Left,
+                    position: pos,
+                    modifiers: ui::Modifiers::default(),
+                    click_count,
+                    first_mouse: false,
+                }));
+                headless.dispatch_input(ui::PlatformInput::MouseUp(ui::MouseUpEvent {
+                    button: ui::MouseButton::Left,
+                    position: pos,
+                    modifiers: ui::Modifiers::default(),
+                    click_count,
+                }));
+            };
+
+        let mut dir = InMemoryDocDirectory::new();
+        dir.upsert(EditorDocSummary {
+            id: EditorDocId::new("doc:other"),
+            title: "Other".into(),
+            mode: EditorDocMode::Page,
+            updated_at_ms: 1_000,
+        });
+        let snapshot = PageSnapshot {
+            doc_id: "doc:host".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(BlockNode {
+                id: "page".into(),
+                flavour: "affine:page".into(),
+                version: Some(2),
+                props: BTreeMap::new(),
+                content: BlockContent::Page {
+                    title: RichText::default(),
+                },
+                children: vec![BlockNode {
+                    id: "note".into(),
+                    flavour: "affine:note".into(),
+                    version: Some(1),
+                    props: BTreeMap::new(),
+                    content: BlockContent::Note {
+                        display_mode: NoteDisplayMode::Both,
+                        xywh: "[0,0,800,400]".into(),
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    children: vec![
+                        BlockNode {
+                            id: "synced-del".into(),
+                            flavour: "affine:embed-synced-doc".into(),
+                            version: Some(1),
+                            props: BTreeMap::new(),
+                            content: BlockContent::EmbedSyncedDoc {
+                                page_id: "doc:gone".into(),
+                                caption: "Caption below card".into(),
+                            },
+                            children: Vec::new(),
+                        },
+                        BlockNode {
+                            id: "synced-live".into(),
+                            flavour: "affine:embed-synced-doc".into(),
+                            version: Some(1),
+                            props: BTreeMap::new(),
+                            content: BlockContent::EmbedSyncedDoc {
+                                page_id: "doc:other".into(),
+                                caption: String::new(),
+                            },
+                            children: Vec::new(),
+                        },
+                    ],
+                }],
+            }),
+            detached: Vec::new(),
+            lookup: Default::default(),
+        };
+
+        for page_readonly in [false, true] {
+            let platform = HeadlessPlatform::new(800, 600, 1.0);
+            let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+            });
+            let snapshot = snapshot.clone();
+            let dir = dir.clone();
+            let window = app.update(|cx| {
+                cx.open_window(
+                    ui::WindowOptions {
+                        window_bounds: Some(ui::WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(800.0), px(600.0)),
+                        ))),
+                        ..ui::WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|_| Host {
+                            snapshot,
+                            dir,
+                            page_readonly,
+                            events: Vec::new(),
+                            del_card_screen_rect: FlowRect::new(0.0, 0.0, 0.0, 0.0),
+                            del_card_height: 0.0,
+                            del_block_height: 0.0,
+                            del_flag: false,
+                            live_card_screen_rect: FlowRect::new(0.0, 0.0, 0.0, 0.0),
+                            live_flag: true,
+                        })
+                    },
+                )
+                .unwrap()
+            });
+            let headless = platform.windows().into_iter().next().unwrap();
+            headless.request_frame();
+            let (del_rect, card_h, block_h, del_flag, live_rect, live_flag) = app.update(|cx| {
+                window
+                    .update(cx, |h, _, _| {
+                        (
+                            h.del_card_screen_rect,
+                            h.del_card_height,
+                            h.del_block_height,
+                            h.del_flag,
+                            h.live_card_screen_rect,
+                            h.live_flag,
+                        )
+                    })
+                    .unwrap()
+            });
+            assert!(del_flag, "deleted synced card must mark deleted_embed_card");
+            assert!(
+                !live_flag,
+                "live synced card must keep deleted_embed_card=false"
+            );
+            assert_eq!(card_h, 80.0);
+            assert!(block_h > card_h, "caption must extend block height");
+
+            // Single-click and explicit double-click (click_count: 2) inside deleted card: select only.
+            let del_pos = point(
+                px(del_rect.x + del_rect.w * 0.5),
+                px(del_rect.y + del_rect.h * 0.5),
+            );
+            dispatch_click(&headless, del_pos, 1);
+            dispatch_click(&headless, del_pos, 2);
+            let events = app.update(|cx| window.update(cx, |h, _, _| h.events.clone()).unwrap());
+            assert!(
+                events.len() >= 2,
+                "expected single+double click events (readonly={page_readonly}): {events:?}"
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|ev| matches!(ev, OverlayEvent::SelectBlock(id) if id == "synced-del")),
+                "deleted synced-doc card must select only, never OpenEmbedDoc (readonly={page_readonly}): {events:?}"
+            );
+
+            // Click below the 80px card in the caption band: must not hit the card overlay.
+            let before_caption = events.len();
+            let caption_pos = point(
+                px(del_rect.x + del_rect.w * 0.5),
+                px(del_rect.y + card_h + (block_h - card_h) * 0.5),
+            );
+            dispatch_click(&headless, caption_pos, 1);
+            let after_caption =
+                app.update(|cx| window.update(cx, |h, _, _| h.events.clone()).unwrap());
+            assert!(
+                after_caption[before_caption..].iter().all(|ev| !matches!(
+                    ev,
+                    OverlayEvent::SelectBlock(_) | OverlayEvent::OpenEmbedDoc { .. }
+                )),
+                "caption click must not hit card body overlay (readonly={page_readonly}): {:?}",
+                &after_caption[before_caption..]
+            );
+
+            // Positive control: live synced card opens doc:other on double-click (writable) or single-click (readonly).
+            let before_live = after_caption.len();
+            let live_pos = point(
+                px(live_rect.x + live_rect.w * 0.5),
+                px(live_rect.y + live_rect.h * 0.5),
+            );
+            let open_click_count = if page_readonly { 1 } else { 2 };
+            dispatch_click(&headless, live_pos, open_click_count);
+            let after_live =
+                app.update(|cx| window.update(cx, |h, _, _| h.events.clone()).unwrap());
+            assert!(
+                after_live[before_live..].iter().any(|ev| matches!(
+                    ev,
+                    OverlayEvent::OpenEmbedDoc { page_id, .. } if page_id == "doc:other"
+                )),
+                "live synced-doc card must emit OpenEmbedDoc on click_count={open_click_count} (readonly={page_readonly}): {:?}",
+                &after_live[before_live..]
+            );
+        }
+    }
 }

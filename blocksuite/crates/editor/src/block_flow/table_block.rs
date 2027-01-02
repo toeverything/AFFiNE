@@ -620,6 +620,7 @@ impl FlowPass<'_> {
 
         BlockBody {
             kind: FlowKind::Table,
+            deleted_embed_card: false,
             width,
             height,
             margin_top: CARD_BLOCK_MARGIN,
@@ -745,6 +746,7 @@ impl FlowPass<'_> {
             .collect();
         BlockBody {
             kind: FlowKind::Database,
+            deleted_embed_card: false,
             width,
             height: output.height,
             margin_top: CARD_BLOCK_MARGIN,

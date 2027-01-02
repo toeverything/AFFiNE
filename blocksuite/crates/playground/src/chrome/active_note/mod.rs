@@ -374,23 +374,28 @@ impl PlaygroundView {
                         _ => None,
                     };
                     if let Some(open) = open {
+                        let deleted_synced = block.body.deleted_embed_card;
+                        let card_rect =
+                            FlowRect::new(rect.x, rect.y, rect.w, block.body.content_height());
+                        let card_vp = to_viewport(transform, vp_origin, &card_rect);
                         let selected = selected_embed.as_deref() == Some(block.block_id.as_str());
                         let bid = block.block_id.clone();
-                        let mut card = place_rect(block_vp)
+                        let mut card = place_rect(card_vp)
                             .id(SharedString::from(format!("an-embed-{bid}")))
                             .rounded(px(8.0))
                             .cursor_pointer()
                             .when(selected, |el| el.border_1().border_color(palette.brand))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
-                                let event = if ev.click_count() >= 2 || readonly {
-                                    open.clone()
-                                } else {
-                                    OverlayEvent::SelectBlock(bid.clone())
-                                };
+                                let event =
+                                    if !deleted_synced && (ev.click_count() >= 2 || readonly) {
+                                        open.clone()
+                                    } else {
+                                        OverlayEvent::SelectBlock(bid.clone())
+                                    };
                                 this.dispatch_overlay(event, w, cx);
                             }));
-                        if fully_visible_in_viewport(&block_vp, viewport_width, viewport_height) {
+                        if fully_visible_in_viewport(&card_vp, viewport_width, viewport_height) {
                             card = card
                                 .snapshot(
                                     ui::snap_id!("{}.embed_card", block.snapshot_id()),

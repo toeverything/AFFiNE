@@ -488,6 +488,7 @@ impl FlowPass<'_> {
         ];
         BlockBody {
             kind: FlowKind::Attachment,
+            deleted_embed_card: false,
             width: card_w,
             height: AUDIO_CARD_HEIGHT,
             margin_top: CARD_BLOCK_MARGIN,

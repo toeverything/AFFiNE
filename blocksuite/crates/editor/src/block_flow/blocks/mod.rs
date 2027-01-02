@@ -185,6 +185,7 @@ impl FlowPass<'_> {
                     let height = pad_top + layout.height() + pad_bottom;
                     return BlockBody {
                         kind: FlowKind::Paragraph(kind),
+                        deleted_embed_card: false,
                         width,
                         height,
                         margin_top: spec.margin_top,
@@ -363,6 +364,7 @@ impl FlowPass<'_> {
         };
         BlockBody {
             kind: FlowKind::Paragraph(kind),
+            deleted_embed_card: false,
             width,
             height,
             margin_top: spec.margin_top,
@@ -518,6 +520,7 @@ impl FlowPass<'_> {
         prims.push(layout.prim(text_x, 0.0));
         BlockBody {
             kind: FlowKind::List(kind),
+            deleted_embed_card: false,
             width,
             height,
             margin_top: spec.margin_top,
@@ -541,6 +544,7 @@ impl FlowPass<'_> {
     pub(super) fn divider_body(&mut self, width: f32) -> BlockBody {
         BlockBody {
             kind: FlowKind::Divider,
+            deleted_embed_card: false,
             width,
             height: DIVIDER_HEIGHT,
             margin_top: TYPOGRAPHY.paragraph_space_px,

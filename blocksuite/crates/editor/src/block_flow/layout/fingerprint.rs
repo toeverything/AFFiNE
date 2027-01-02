@@ -136,6 +136,10 @@ impl FlowPass<'_> {
                 None::<&EquationDraft>,
                 0u64,
                 None::<crate::directory::EditorDocPreview>,
+                None::<(
+                    crate::directory::DocPresence,
+                    Option<crate::directory::EditorDocDisplay>,
+                )>,
                 self.input.utc_offset_minutes,
                 0u64,
             )
@@ -181,14 +185,20 @@ impl FlowPass<'_> {
         });
         let preview_rev =
             super::preview::node_preview_fingerprint(node, draft, self.input.pdf_previews);
-        let embed_preview = match &node.content {
+        let (embed_preview, embed_doc_state) = match &node.content {
             BlockContent::EmbedLinkedDoc { page_id, .. }
             | BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                self.input.doc_directory.and_then(|dir| {
-                    dir.doc_preview(&crate::directory::EditorDocId::from(page_id.as_str()))
+                let doc_id = crate::directory::EditorDocId::from(page_id.as_str());
+                self.input.doc_directory.map_or((None, None), |dir| {
+                    (
+                        dir.doc_preview(&doc_id),
+                        Some(super::embed_blocks::synced_doc_state_signature(
+                            dir, &doc_id,
+                        )),
+                    )
                 })
             }
-            _ => None,
+            _ => (None, None),
         };
         let block_utc_offset = embed_preview
             .as_ref()
@@ -206,6 +216,7 @@ impl FlowPass<'_> {
             draft,
             preview_rev,
             embed_preview,
+            embed_doc_state,
             block_utc_offset,
             surface_ref_sig,
         )

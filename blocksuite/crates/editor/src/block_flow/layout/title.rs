@@ -65,6 +65,7 @@ impl FlowPass<'_> {
         let plain = flow_layout.shared_plain(text);
         BlockBody {
             kind: FlowKind::Title,
+            deleted_embed_card: false,
             width,
             height: layout.height(),
             margin_top: spec.margin_top,

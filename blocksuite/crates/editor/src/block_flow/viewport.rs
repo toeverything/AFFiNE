@@ -887,6 +887,7 @@ mod tests {
                 args: Default::default(),
                 body: Rc::new(BlockBody {
                     kind: FlowKind::Divider,
+                    deleted_embed_card: false,
                     width: 100.0,
                     height: h,
                     margin_top: 0.0,

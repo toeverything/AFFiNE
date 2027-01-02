@@ -593,14 +593,18 @@ impl Overlays {
                                 _ => None,
                             })
                     {
+                        let card_rect =
+                            FlowRect::new(rect.x, rect.y, rect.w, block.body.content_height());
                         let selected = scene.selected_embed_block == Some(block.block_id.as_str());
+                        let deleted_synced = block.body.deleted_embed_card;
                         let select_ev = OverlayEvent::SelectBlock(block.block_id.clone());
                         let open_ev = OverlayEvent::OpenEmbedDoc { page_id };
                         let page_readonly = scene.page_readonly;
                         let hovered_synced = matches!(block.body.kind, FlowKind::EmbedSyncedDoc)
+                            && !deleted_synced
                             && self.hovered.as_deref() == Some(block.block_id.as_str());
                         let ring = super::chrome_primary_border(palette);
-                        let mut element = place(viewport.to_local(&rect))
+                        let mut element = place(viewport.to_local(&card_rect))
                             .id(SharedString::from(format!("embed-doc-{}", block.block_id)))
                             .rounded(px(8.0))
                             .cursor_pointer()
@@ -610,18 +614,21 @@ impl Overlays {
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(emit(cx, move |ev: &ClickEvent| {
-                                if ev.click_count() >= 2 || page_readonly {
+                                if !deleted_synced && (ev.click_count() >= 2 || page_readonly) {
                                     open_ev.clone()
                                 } else {
                                     select_ev.clone()
                                 }
                             }));
-                        if !selected && matches!(block.body.kind, FlowKind::EmbedSyncedDoc) {
+                        if !selected
+                            && matches!(block.body.kind, FlowKind::EmbedSyncedDoc)
+                            && !deleted_synced
+                        {
                             let border = palette.border;
                             element = element
                                 .hover(move |s| s.rounded(px(8.0)).border_1().border_color(border));
                         }
-                        if viewport.fully_visible(&rect) {
+                        if viewport.fully_visible(&card_rect) {
                             element = element
                                 .snapshot(
                                     ui::snap_id!("{}.embed_card", block.snapshot_id()),

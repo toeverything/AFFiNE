@@ -407,6 +407,7 @@ impl<'a> FlowPass<'a> {
         }
         let mut body = BlockBody {
             kind: FlowKind::Code,
+            deleted_embed_card: false,
             width,
             height,
             margin_top: CARD_BLOCK_MARGIN,

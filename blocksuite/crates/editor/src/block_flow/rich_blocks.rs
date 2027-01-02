@@ -268,6 +268,7 @@ impl FlowPass<'_> {
 
         BlockBody {
             kind: FlowKind::Callout,
+            deleted_embed_card: false,
             width,
             height,
             margin_top: CALLOUT_MARGIN_Y,

@@ -177,6 +177,20 @@ impl WorkspaceDocDirectory for MobileShellDocDirectory {
         shared.previews.contains_key(id.as_str()) && !shared.trashed.contains(id.as_str())
     }
 
+    fn doc_presence(&self, id: &EditorDocId) -> playground::directory::DocPresence {
+        let shared = self.shared.borrow();
+        if shared.previews.contains_key(id.as_str()) && !shared.trashed.contains(id.as_str()) {
+            playground::directory::DocPresence::Live
+        } else if shared.trashed.contains(id.as_str())
+            || !shared.previews.is_empty()
+            || !shared.docs.is_empty()
+        {
+            playground::directory::DocPresence::Deleted
+        } else {
+            playground::directory::DocPresence::Unknown
+        }
+    }
+
     fn query_linked_docs(&self, req: &DocQueryRequest) -> Result<DocQueryPage, DirectoryError> {
         if req.cancel.is_cancelled() {
             return Ok(DocQueryPage {
@@ -470,7 +484,7 @@ pub(crate) fn sync_directory_snapshot(
     }
     directory.docs.clear();
     directory.journal_dates.clear();
-    directory.trashed.clear();
+    let old_trashed = std::mem::take(&mut directory.trashed);
     let old_previews = std::mem::take(&mut directory.previews);
     let old_displays = std::mem::take(&mut directory.displays);
     let ids = ws.docs().iter().map(|doc| doc.id.clone());
@@ -495,7 +509,7 @@ pub(crate) fn sync_directory_snapshot(
         }
         directory.docs.push(summary);
     }
-    title_changed || old_displays != directory.displays
+    title_changed || old_displays != directory.displays || old_trashed != directory.trashed
 }
 
 /// Queue each document that the embedded editor opens for the shell. A reference keeps its
@@ -903,12 +917,34 @@ mod tests {
 
         // An incremental sync and a full rebuild read the trash the same.
         let ws = state.active_workspace();
+        assert_eq!(
+            directory.doc_presence(&id),
+            playground::directory::DocPresence::Live
+        );
+        assert_eq!(
+            MobileShellDocDirectory::new(Rc::new(RefCell::new(MobileDirShared::default())))
+                .doc_presence(&id),
+            playground::directory::DocPresence::Unknown
+        );
         let revisions = (ws.docs_revision(), ws.doc_bulk_revision());
         state
             .active_workspace_mut()
             .doc_mut("doc-sync")
             .unwrap()
             .trashed = true;
+        let trash_changed = sync_directory_snapshot(&state, &shared, Some(revisions));
+        assert!(
+            trash_changed,
+            "moving a same-title same-mode doc to trash must trigger directory refresh"
+        );
+        assert_eq!(
+            directory.doc_presence(&id),
+            playground::directory::DocPresence::Deleted
+        );
+        assert_eq!(
+            directory.doc_presence(&EditorDocId::new("doc-hard-deleted")),
+            playground::directory::DocPresence::Deleted
+        );
         for since in [Some(revisions), None] {
             sync_directory_snapshot(&state, &shared, since);
             let preview = directory.doc_preview(&id).expect("trashed doc preview");
@@ -917,6 +953,24 @@ mod tests {
             assert!(!directory.has_doc(&id), "{since:?}");
             assert!(!listed(&directory), "{since:?}");
         }
+
+        let trashed_revs = {
+            let ws = state.active_workspace();
+            (ws.docs_revision(), ws.doc_bulk_revision())
+        };
+        state
+            .active_workspace_mut()
+            .doc_mut("doc-sync")
+            .unwrap()
+            .trashed = false;
+        assert!(
+            sync_directory_snapshot(&state, &shared, Some(trashed_revs)),
+            "restoring a same-title same-mode doc from trash must trigger directory refresh"
+        );
+        assert_eq!(
+            directory.doc_presence(&id),
+            playground::directory::DocPresence::Live
+        );
     }
 
     #[test]

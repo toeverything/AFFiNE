@@ -113,6 +113,7 @@ impl FlowPass<'_> {
 
         let mut body = BlockBody {
             kind: FlowKind::Bookmark,
+            deleted_embed_card: false,
             width,
             height: card_h,
             margin_top: CARD_BLOCK_MARGIN,
