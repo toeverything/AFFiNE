@@ -1254,6 +1254,7 @@ pub struct Window {
     pub(crate) mouse_position: Point<Pixels>,
     pub(crate) mouse_hit_test: HitTest,
     pub(crate) touch_gestures_enabled: bool,
+    pub(crate) active_touches: SmallVec<[crate::TouchId; 4]>,
     pub(crate) touch_gestures: crate::TouchGestureRecognizer,
     pub(crate) touch_gesture_epoch: Option<crate::scheduler::Instant>,
     pub(crate) touch_clock_anchor: Option<(u64, crate::scheduler::Instant)>,
@@ -2220,6 +2221,7 @@ impl Window {
             mouse_position,
             mouse_hit_test: HitTest::default(),
             touch_gestures_enabled: cfg!(target_arch = "wasm32"),
+            active_touches: SmallVec::new(),
             touch_gestures: crate::TouchGestureRecognizer::default(),
             touch_gesture_epoch: None,
             touch_clock_anchor: None,
@@ -2398,6 +2400,14 @@ impl Window {
 
     fn handle_active_status_change(&mut self, active: bool, cx: &mut App) {
         self.active.set(active);
+        if !active {
+            if let Some(gesture) = self.touch_gestures.cancel_active(None) {
+                self.last_touch_gestures.push((self.touch_stroke, gesture));
+            }
+            self.active_touches.clear();
+            self.touch_clock_anchor = None;
+            self.touch_stroke = TouchStrokeId(self.touch_stroke.0.wrapping_add(1));
+        }
         self.modifiers = self.platform_window.modifiers();
         self.capslock = self.platform_window.capslock();
         self.activation_observers
@@ -5666,6 +5676,18 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         let update_count_before = self.invalidator.update_count();
+        if let PlatformInput::Touch(touch) = &event {
+            cx.propagate_event = true;
+            self.default_prevented = false;
+            self.dispatch_touch_event(touch, cx);
+            if self.invalidator.update_count() > update_count_before {
+                self.input_rate_tracker.borrow_mut().record_input();
+            }
+            return DispatchEventResult {
+                propagate: cx.propagate_event,
+                default_prevented: self.default_prevented,
+            };
+        }
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -5676,10 +5698,6 @@ impl Window {
                 InputModality::Keyboard
             }
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
-            PlatformInput::Touch(_) => {
-                self.tooltip_cancel_generation = self.tooltip_cancel_generation.wrapping_add(1);
-                InputModality::Touch
-            }
             _ => self.last_input_modality,
         };
         if self.last_input_modality != old_modality {
@@ -5785,8 +5803,7 @@ impl Window {
                     PlatformInput::FileDrop(FileDropEvent::Ended)
                 }
             },
-            PlatformInput::Touch(touch) => PlatformInput::Touch(touch),
-            PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
+            PlatformInput::Touch(_) | PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
         };
         crate::fast::dependencies::AmbientInput::stamp_changes(ambient, self, cx);
 
@@ -5794,8 +5811,6 @@ impl Window {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
-        } else if let Some(touch_event) = event.touch_event() {
-            self.dispatch_touch_event(touch_event, cx);
         }
 
         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
@@ -5856,9 +5871,32 @@ impl Window {
     pub fn set_touch_gestures_enabled(&mut self, enabled: bool) {
         self.touch_gestures_enabled = enabled;
         if !enabled {
+            self.active_touches.clear();
             self.touch_gestures.reset();
             self.touch_clock_anchor = None;
             self.last_touch_gestures.clear();
+            self.touch_stroke = TouchStrokeId(self.touch_stroke.0.wrapping_add(1));
+        }
+    }
+
+    fn note_touch_modality(&mut self) {
+        self.tooltip_cancel_generation = self.tooltip_cancel_generation.wrapping_add(1);
+        if self.last_input_modality != InputModality::Touch {
+            self.last_input_modality = InputModality::Touch;
+            self.refresh();
+        }
+    }
+
+    fn fire_touch_long_press_timer(&mut self, scheduled_stroke: TouchStrokeId, cx: &App) {
+        if !self.touch_gestures_enabled || self.touch_stroke != scheduled_stroke {
+            return;
+        }
+        let ticked = self.tick_touch_gestures(cx);
+        if !ticked.is_empty() {
+            for gesture in ticked {
+                self.last_touch_gestures.push((scheduled_stroke, gesture));
+            }
+            self.refresh();
         }
     }
 
@@ -5870,8 +5908,27 @@ impl Window {
     /// dispatches the 500 ms timer before a queued `Ended` event, `LongPress` can fire first.
     fn dispatch_touch_event(&mut self, event: &TouchEvent, cx: &mut App) {
         if !self.touch_gestures_enabled {
+            if event.phase == crate::TouchPhase::Started {
+                self.note_touch_modality();
+            }
             return;
         }
+        let contacts_before = self.active_touches.len();
+        let known = self.active_touches.contains(&event.id);
+        match event.phase {
+            crate::TouchPhase::Started if !known => self.active_touches.push(event.id),
+            crate::TouchPhase::Moved if known && self.touch_gestures.contains(event.id) => {}
+            crate::TouchPhase::Ended | crate::TouchPhase::Cancelled if known => {
+                self.active_touches.retain(|id| *id != event.id);
+                if !self.touch_gestures.contains(event.id) {
+                    self.refresh();
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.note_touch_modality();
+        self.fast_pointer_outside = false;
         self.mouse_position = event.position;
         let now = cx.background_executor().now();
         let now_ms = if let Some(ts) = event.timestamp_ms {
@@ -5885,12 +5942,17 @@ impl Window {
             now.saturating_duration_since(epoch).as_millis() as u64
         };
         let (dir, vw) = (self.root_layout_direction, self.viewport_size.width);
-        let contacts = self.active_touch_count();
-        if contacts == 0 && event.phase == crate::TouchPhase::Started {
-            self.touch_stroke = TouchStrokeId(self.touch_stroke.0.wrapping_add(1));
+        let starts_stroke = self.touch_gestures.active_touch_count() == 0
+            && event.phase == crate::TouchPhase::Started;
+        if starts_stroke {
+            let started_stroke = TouchStrokeId(self.touch_stroke.0.wrapping_add(1));
+            self.touch_stroke = started_stroke;
             cx.propagate_event = true;
             self.dispatch_mouse_event(event, cx);
-            if !self.touch_gestures_enabled {
+            if !self.touch_gestures_enabled
+                || self.touch_stroke != started_stroke
+                || !self.active_touches.contains(&event.id)
+            {
                 return;
             }
         }
@@ -5921,29 +5983,20 @@ impl Window {
             }
         }
         if !gestures.is_empty()
-            || contacts != self.active_touch_count()
+            || contacts_before != self.active_touch_count()
             || event.phase == crate::TouchPhase::Cancelled
         {
             self.refresh();
         }
-        if event.phase == crate::TouchPhase::Started {
+        if starts_stroke {
+            let scheduled_stroke = stroke;
             let delay = Duration::from_millis(self.touch_gestures.config().long_press_duration_ms);
             let handle = self.handle;
             let timer = cx.background_executor().timer(delay);
             cx.spawn(async move |cx| {
                 timer.await;
                 let _ = cx.update_window(handle, |_, window, cx| {
-                    if !window.touch_gestures_enabled {
-                        return;
-                    }
-                    let ticked = window.tick_touch_gestures(cx);
-                    if !ticked.is_empty() {
-                        let stroke = window.touch_stroke;
-                        window
-                            .last_touch_gestures
-                            .extend(ticked.into_iter().map(|gesture| (stroke, gesture)));
-                        window.refresh();
-                    }
+                    window.fire_touch_long_press_timer(scheduled_stroke, cx);
                 });
             })
             .detach();
@@ -6007,9 +6060,9 @@ impl Window {
         taken
     }
 
-    /// Number of active touch points currently tracked by the gesture recognizer.
+    /// Number of active physical touch contacts currently on screen.
     pub fn active_touch_count(&self) -> usize {
-        self.touch_gestures.active_touch_count()
+        self.active_touches.len()
     }
 
     /// Evaluates time-based touch gestures (such as `LongPress`) in the active touch clock
@@ -7743,6 +7796,167 @@ mod activation_observer_tests {
             drop(nested_sub);
             Ok(())
         })
+    }
+
+    #[test]
+    fn deactivation_cancels_active_touch_and_allows_fresh_stroke() -> anyhow::Result<()> {
+        let platform = HeadlessPlatform::new(400, 400, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let handle = app.update(|cx| {
+            cx.open_window(WindowOptions::default(), |window, cx| {
+                window.set_touch_gestures_enabled(true);
+                cx.new(|_| DummyView)
+            })
+        })?;
+        let headless = platform
+            .windows()
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("headless window"))?;
+        headless.request_frame();
+
+        let touch = |id, phase, x, y, ts| {
+            headless.dispatch_input(crate::PlatformInput::Touch(crate::TouchEvent {
+                id: crate::TouchId(id),
+                phase,
+                position: crate::point(crate::px(x), crate::px(y)),
+                predicted_position: None,
+                force: None,
+                timestamp_ms: Some(ts),
+            }));
+        };
+        touch(1, crate::TouchPhase::Started, 100.0, 100.0, 1000);
+        touch(2, crate::TouchPhase::Started, 200.0, 100.0, 1010);
+
+        let stroke_before = app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                assert_eq!(window.active_touch_count(), 2);
+                let stroke = window.touch_stroke();
+                let _ = window.take_touch_gestures();
+                window.handle_active_status_change(false, cx);
+                assert_eq!(window.active_touch_count(), 0);
+                assert!(window.touch_clock_anchor.is_none());
+                assert!(window.touch_stroke().0 > stroke.0);
+                let cancelled = window.take_touch_gestures_where(|id| id == stroke);
+                assert!(
+                    matches!(cancelled.as_slice(), [crate::TouchGesture::PinchEnd { .. }]),
+                    "expected single PinchEnd on deactivation, got {cancelled:?}"
+                );
+                window.handle_active_status_change(true, cx);
+                window.touch_stroke()
+            })
+        })?;
+
+        // A fresh stroke after reactivation advances TouchStrokeId and taps cleanly.
+        touch(3, crate::TouchPhase::Started, 120.0, 140.0, 2000);
+        touch(3, crate::TouchPhase::Ended, 120.0, 140.0, 2020);
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, _| {
+                assert!(window.touch_stroke().0 > stroke_before.0);
+                assert_eq!(window.active_touch_count(), 0);
+                let gestures = window.take_touch_gestures();
+                assert!(
+                    matches!(
+                        gestures.as_slice(),
+                        [crate::TouchGesture::Tap { count: 1, .. }]
+                    ),
+                    "expected Tap after reactivation, got {gestures:?}"
+                );
+            })
+        })?;
+        // Disabling touch gestures clears active contacts, anchor, and queued gestures.
+        touch(4, crate::TouchPhase::Started, 120.0, 140.0, 2100);
+        touch(5, crate::TouchPhase::Started, 220.0, 140.0, 2110);
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, _| {
+                window.set_touch_gestures_enabled(false);
+                assert_eq!(window.active_touch_count(), 0);
+                assert!(window.touch_clock_anchor.is_none());
+                assert!(window.take_touch_gestures().is_empty());
+            })
+        })?;
+
+        // Deactivation with no active touches clears touch_clock_anchor and last_tap.
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, _| {
+                window.set_touch_gestures_enabled(true);
+            })
+        })?;
+        touch(6, crate::TouchPhase::Started, 150.0, 150.0, 3000);
+        touch(6, crate::TouchPhase::Ended, 150.0, 150.0, 3020);
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                let _ = window.take_touch_gestures();
+                window.handle_active_status_change(false, cx);
+                assert!(window.touch_clock_anchor.is_none());
+                window.handle_active_status_change(true, cx);
+            })
+        })?;
+        // A tap 100ms later must not bridge a DoubleTap across deactivation.
+        touch(7, crate::TouchPhase::Started, 150.0, 150.0, 3100);
+        touch(7, crate::TouchPhase::Ended, 150.0, 150.0, 3120);
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, _| {
+                assert_eq!(
+                    window.take_touch_gestures().as_slice(),
+                    &[crate::TouchGesture::Tap {
+                        position: crate::point(crate::px(150.0), crate::px(150.0)),
+                        count: 1,
+                    }]
+                );
+            })
+        })?;
+        // Positive control: a second tap 100ms later without deactivation still bridges DoubleTap.
+        touch(8, crate::TouchPhase::Started, 150.0, 150.0, 3200);
+        touch(8, crate::TouchPhase::Ended, 150.0, 150.0, 3220);
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, _| {
+                assert_eq!(
+                    window.take_touch_gestures().as_slice(),
+                    &[
+                        crate::TouchGesture::Tap {
+                            position: crate::point(crate::px(150.0), crate::px(150.0)),
+                            count: 2,
+                        },
+                        crate::TouchGesture::DoubleTap {
+                            position: crate::point(crate::px(150.0), crate::px(150.0)),
+                        },
+                    ]
+                );
+            })
+        })?;
+
+        // Stale timer callback for an older stroke produces nothing even after the new stroke
+        // crosses 500ms. The matching stroke callback then emits LongPress once.
+        touch(9, crate::TouchPhase::Started, 160.0, 160.0, 4000);
+        let stale_stroke =
+            app.update(|cx| cx.update_window(handle.into(), |_, window, _| window.touch_stroke()))?;
+        touch(9, crate::TouchPhase::Cancelled, 160.0, 160.0, 4200);
+        touch(10, crate::TouchPhase::Started, 160.0, 160.0, 4300);
+        let active_stroke =
+            app.update(|cx| cx.update_window(handle.into(), |_, window, _| window.touch_stroke()))?;
+        platform
+            .scheduler()
+            .clock()
+            .advance(std::time::Duration::from_millis(500));
+        app.update(|cx| {
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.fire_touch_long_press_timer(stale_stroke, cx);
+                assert!(
+                    window.take_touch_gestures().is_empty(),
+                    "stale stroke callback must not emit LongPress for active stroke"
+                );
+                window.fire_touch_long_press_timer(active_stroke, cx);
+                assert_eq!(
+                    window
+                        .take_touch_gestures_where(|id| id == active_stroke)
+                        .as_slice(),
+                    &[crate::TouchGesture::LongPress {
+                        position: crate::point(crate::px(160.0), crate::px(160.0)),
+                    }]
+                );
+            })
+        })?;
+        Ok(())
     }
 }
 

@@ -59,12 +59,23 @@ impl Rgba {
             other
         } else if other.a <= 0.0 {
             *self
-        } else {
+        } else if self.a >= 1.0 {
             Rgba {
                 r: (self.r * (1.0 - other.a)) + (other.r * other.a),
                 g: (self.g * (1.0 - other.a)) + (other.g * other.a),
                 b: (self.b * (1.0 - other.a)) + (other.b * other.a),
                 a: self.a,
+            }
+        } else if self.a <= 0.0 {
+            other
+        } else {
+            let dst_weight = self.a * (1.0 - other.a);
+            let out_a = other.a + dst_weight;
+            Rgba {
+                r: (other.r * other.a + self.r * dst_weight) / out_a,
+                g: (other.g * other.a + self.g * dst_weight) / out_a,
+                b: (other.b * other.a + self.b * dst_weight) / out_a,
+                a: out_a,
             }
         }
     }
@@ -520,6 +531,8 @@ impl Hsla {
             other
         } else if alpha <= 0.0 {
             self
+        } else if self.a <= 0.0 {
+            other
         } else {
             let converted_self = Rgba::from(self);
             let converted_other = Rgba::from(other);
@@ -886,5 +899,236 @@ impl From<Rgba> for Background {
             solid: Hsla::from(value),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx_rgba(actual: Rgba, expected: Rgba, tol: f32, label: &str) {
+        assert!(
+            (actual.r - expected.r).abs() <= tol
+                && (actual.g - expected.g).abs() <= tol
+                && (actual.b - expected.b).abs() <= tol
+                && (actual.a - expected.a).abs() <= tol,
+            "{label}: expected ({}, {}, {}, {}), got ({}, {}, {}, {})",
+            expected.r,
+            expected.g,
+            expected.b,
+            expected.a,
+            actual.r,
+            actual.g,
+            actual.b,
+            actual.a,
+        );
+    }
+
+    #[test]
+    fn rgba_and_hsla_blend_porter_duff_and_opaque_fast_path() {
+        // Opaque bottom preserves the legacy arithmetic bit for bit.
+        let opaque_cases = [
+            (
+                Rgba {
+                    r: 0.2,
+                    g: 0.4,
+                    b: 0.6,
+                    a: 1.0,
+                },
+                Rgba {
+                    r: 0.8,
+                    g: 0.1,
+                    b: 0.3,
+                    a: 0.25,
+                },
+            ),
+            (
+                Rgba {
+                    r: 0.125,
+                    g: 0.75,
+                    b: 0.5,
+                    a: 1.0,
+                },
+                Rgba {
+                    r: 0.9,
+                    g: 0.2,
+                    b: 0.7,
+                    a: 0.5,
+                },
+            ),
+            (
+                Rgba {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                Rgba {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 23.0 / 255.0,
+                },
+            ),
+        ];
+        for (dst, src) in opaque_cases {
+            let blended = dst.blend(src);
+            let legacy = Rgba {
+                r: (dst.r * (1.0 - src.a)) + (src.r * src.a),
+                g: (dst.g * (1.0 - src.a)) + (src.g * src.a),
+                b: (dst.b * (1.0 - src.a)) + (src.b * src.a),
+                a: dst.a,
+            };
+            assert_eq!(blended.r.to_bits(), legacy.r.to_bits());
+            assert_eq!(blended.g.to_bits(), legacy.g.to_bits());
+            assert_eq!(blended.b.to_bits(), legacy.b.to_bits());
+            assert_eq!(blended.a.to_bits(), legacy.a.to_bits());
+        }
+
+        // Source-over table covering translucent, transparent, and edge alpha values.
+        let dark_alpha = 23.0 / 255.0;
+        let dark_out_alpha = dark_alpha + dark_alpha * (1.0 - dark_alpha);
+        let cases = [
+            (
+                "red 0.5 over blue 0.5",
+                Rgba {
+                    r: 1.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                },
+                Rgba {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 1.0,
+                    a: 0.5,
+                },
+                Rgba {
+                    r: 1.0 / 3.0,
+                    g: 0.0,
+                    b: 2.0 / 3.0,
+                    a: 0.75,
+                },
+            ),
+            (
+                "dark 23/255 over 23/255",
+                Rgba {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: dark_alpha,
+                },
+                Rgba {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: dark_alpha,
+                },
+                Rgba {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: dark_out_alpha,
+                },
+            ),
+            (
+                "transparent bottom takes top",
+                Rgba {
+                    r: 1.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                },
+                Rgba {
+                    r: 0.2,
+                    g: 0.6,
+                    b: 0.8,
+                    a: 0.4,
+                },
+                Rgba {
+                    r: 0.2,
+                    g: 0.6,
+                    b: 0.8,
+                    a: 0.4,
+                },
+            ),
+            (
+                "other alpha 0 keeps bottom",
+                Rgba {
+                    r: 0.3,
+                    g: 0.5,
+                    b: 0.7,
+                    a: 0.4,
+                },
+                Rgba {
+                    r: 0.9,
+                    g: 0.1,
+                    b: 0.2,
+                    a: 0.0,
+                },
+                Rgba {
+                    r: 0.3,
+                    g: 0.5,
+                    b: 0.7,
+                    a: 0.4,
+                },
+            ),
+            (
+                "other alpha 1 replaces bottom",
+                Rgba {
+                    r: 0.3,
+                    g: 0.5,
+                    b: 0.7,
+                    a: 0.4,
+                },
+                Rgba {
+                    r: 0.9,
+                    g: 0.1,
+                    b: 0.2,
+                    a: 1.0,
+                },
+                Rgba {
+                    r: 0.9,
+                    g: 0.1,
+                    b: 0.2,
+                    a: 1.0,
+                },
+            ),
+        ];
+        for (label, dst, src, expected) in cases {
+            approx_rgba(dst.blend(src), expected, 1e-6, label);
+        }
+        let dark_out = Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: dark_alpha,
+        }
+        .blend(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: dark_alpha,
+        });
+        assert!((dark_out.a * 255.0 - 44.0).abs() < 0.1);
+
+        // Hsla::blend avoids round-trip drift on transparent bottoms and matches Porter-Duff.
+        let top_hsla = hsla(0.37, 0.61, 0.43, 0.4);
+        assert_eq!(transparent_black().blend(top_hsla), top_hsla);
+        assert_eq!(top_hsla.blend(transparent_black()), top_hsla);
+        assert_eq!(top_hsla.blend(white()), white());
+
+        let hsla_blended = red().alpha(0.5).blend(blue().alpha(0.5));
+        approx_rgba(
+            Rgba::from(hsla_blended),
+            Rgba {
+                r: 1.0 / 3.0,
+                g: 0.0,
+                b: 2.0 / 3.0,
+                a: 0.75,
+            },
+            1e-5,
+            "hsla red 0.5 + blue 0.5",
+        );
     }
 }

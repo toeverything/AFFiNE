@@ -654,7 +654,7 @@ pub trait InteractiveElement: Sized {
     /// the first tab stop inside it while having the container element itself be unreachable via the keyboard.
     /// Should only be used with `tab_index`.
     fn tab_stop(mut self, tab_stop: bool) -> Self {
-        self.interactivity().tab_stop = tab_stop;
+        self.interactivity().tab_stop = Some(tab_stop);
         self
     }
 
@@ -665,7 +665,7 @@ pub trait InteractiveElement: Sized {
     fn tab_index(mut self, index: isize) -> Self {
         self.interactivity().focusable = true;
         self.interactivity().tab_index = Some(index);
-        self.interactivity().tab_stop = true;
+        self.interactivity().tab_stop = Some(true);
         self
     }
 
@@ -675,9 +675,6 @@ pub trait InteractiveElement: Sized {
     /// application.
     fn tab_group(mut self) -> Self {
         self.interactivity().tab_group = true;
-        if self.interactivity().tab_index.is_none() {
-            self.interactivity().tab_index = Some(0);
-        }
         self
     }
 
@@ -1558,7 +1555,7 @@ pub struct Interactivity {
     pub(crate) hitbox_behavior: HitboxBehavior,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
-    pub(crate) tab_stop: bool,
+    pub(crate) tab_stop: Option<bool>,
 
     #[cfg(any(test, feature = "harness"))]
     pub(crate) snapshot_spec: Option<Box<crate::harness::SnapshotSpec>>,
@@ -1629,16 +1626,10 @@ impl Interactivity {
                     && self.tracked_focus_handle.is_none()
                     && let Some(element_state) = element_state.as_mut()
                 {
-                    let mut handle = element_state
+                    let handle = element_state
                         .focus_handle
                         .get_or_insert_with(|| cx.focus_handle())
-                        .clone()
-                        .tab_stop(self.tab_stop);
-
-                    if let Some(index) = self.tab_index {
-                        handle = handle.tab_index(index);
-                    }
-
+                        .clone();
                     self.tracked_focus_handle = Some(handle);
                 }
 
@@ -2000,10 +1991,7 @@ impl Interactivity {
                     return ((), element_state);
                 }
 
-                let mut tab_group = None;
-                if self.tab_group {
-                    tab_group = self.tab_index;
-                }
+                let tab_group = self.tab_group.then(|| self.tab_index.unwrap_or(0));
 
                 let scroll_reach = self.scroll_reach(&style);
                 window.with_element_opacity(style.opacity, |window| {
@@ -2024,7 +2012,11 @@ impl Interactivity {
                                             // every item, and `focus_next` from a container would jump
                                             // to the first item in the whole window instead of its own.
                                             if let Some(focus_handle) = &self.tracked_focus_handle {
-                                                window.next_frame.tab_stops.insert(focus_handle);
+                                                window.next_frame.tab_stops.insert_with_overrides(
+                                                    focus_handle,
+                                                    self.tab_index,
+                                                    self.tab_stop,
+                                                );
                                             }
                                             if let Some(hitbox) = hitbox {
                                                 #[cfg(debug_assertions)]

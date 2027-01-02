@@ -39,7 +39,7 @@ struct TabStopIndex {
 
 #[derive(Debug, Clone)]
 pub enum TabStopOperation {
-    Insert(FocusHandle),
+    Insert(FocusHandle, TabIndex, bool),
     Group(TabIndex),
     GroupEnd,
 }
@@ -47,7 +47,7 @@ pub enum TabStopOperation {
 impl TabStopOperation {
     fn focus_handle(&self) -> Option<&FocusHandle> {
         match self {
-            TabStopOperation::Insert(focus_handle) => Some(focus_handle),
+            TabStopOperation::Insert(handle, _, _) => Some(handle),
             _ => None,
         }
     }
@@ -94,15 +94,15 @@ impl TabStopIndex {
         let mut index = Self::default();
         for (node_insertion_index, operation) in history.iter().enumerate() {
             match operation {
-                TabStopOperation::Insert(focus_handle) => {
+                TabStopOperation::Insert(handle, tab_index, tab_stop) => {
                     let mut node_path = path.clone();
-                    node_path.0.push(focus_handle.tab_index);
+                    node_path.0.push(*tab_index);
                     let node = TabStopNode {
                         path: node_path,
                         node_insertion_index,
-                        tab_stop: focus_handle.tab_stop,
+                        tab_stop: *tab_stop,
                     };
-                    index.by_id.insert(focus_handle.id, node.clone());
+                    index.by_id.insert(handle.id, node.clone());
                     index.order.push(node);
                 }
                 TabStopOperation::Group(tab_index) => path.0.push(*tab_index),
@@ -132,9 +132,17 @@ impl TabStopIndex {
 }
 
 impl TabStopMap {
-    pub fn insert(&mut self, focus_handle: &FocusHandle) {
-        self.insertion_history
-            .push(TabStopOperation::Insert(focus_handle.clone()));
+    pub fn insert_with_overrides(
+        &mut self,
+        focus_handle: &FocusHandle,
+        tab_index: Option<isize>,
+        tab_stop: Option<bool>,
+    ) {
+        self.insertion_history.push(TabStopOperation::Insert(
+            focus_handle.clone(),
+            tab_index.unwrap_or(focus_handle.tab_index),
+            tab_stop.unwrap_or(focus_handle.tab_stop),
+        ));
         self.index.get_mut().take();
     }
 

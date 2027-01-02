@@ -704,3 +704,338 @@ fn touch_stroke_routing_preserves_second_view_and_raf_outside_render_refreshes_w
         "window must settle after the scheduled refresh"
     );
 }
+
+#[test]
+fn cancelled_multitouch_isolates_residual_finger_unknown_ids_and_stale_long_press() {
+    let platform = HeadlessPlatform::new(400, 400, 1.0);
+    let probe = Rc::new(SplitStrokeProbe::default());
+    let handle = Rc::new(Cell::new(None));
+    let app = Application::with_platform(platform.clone()).run_embedded({
+        let (handle, probe) = (handle.clone(), probe.clone());
+        move |cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(400.0), px(400.0)),
+                ))),
+                ..WindowOptions::default()
+            };
+            let window = cx.open_window(options, |window, cx| {
+                window.set_touch_gestures_enabled(true);
+                let left = cx.new(|_| SplitStrokePane {
+                    side: 0,
+                    owned: Vec::new(),
+                    probe: probe.clone(),
+                });
+                let right = cx.new(|_| SplitStrokePane {
+                    side: 1,
+                    owned: Vec::new(),
+                    probe: probe.clone(),
+                });
+                cx.new(|_| SplitStrokeRoot { left, right, probe })
+            });
+            handle.set(Some(window.expect("open headless window")));
+        }
+    });
+    let window: WindowHandle<SplitStrokeRoot> = handle.take().expect("window handle");
+    let headless = platform.windows().pop().expect("headless window");
+    headless.request_frame();
+
+    let touch_at = |id, phase, x, y, ts| {
+        headless.dispatch_input(PlatformInput::Touch(TouchEvent {
+            id: TouchId(id),
+            phase,
+            position: point(px(x), px(y)),
+            predicted_position: None,
+            force: None,
+            timestamp_ms: ts,
+        }));
+    };
+
+    // 1. Unknown ID Cancelled, Moved, and Ended must not pollute modality, position, or frames.
+    headless.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(15.0), px(25.0)),
+        pressed_button: None,
+        modifiers: Modifiers::default(),
+    }));
+    headless.request_frame();
+    let renders_before = probe.renders.get();
+    let stroke_before = app
+        .update(|cx| window.update(cx, |_, window, _| window.touch_stroke()))
+        .expect("read initial touch stroke");
+    for phase in [TouchPhase::Cancelled, TouchPhase::Moved, TouchPhase::Ended] {
+        touch_at(99, phase, 250.0, 250.0, Some(500));
+    }
+    headless.request_frame();
+    assert_eq!(
+        probe.renders.get(),
+        renders_before,
+        "unknown touch must not refresh"
+    );
+    app.update(|cx| {
+        window
+            .update(cx, |_, window, _| {
+                assert!(!window.last_input_was_touch());
+                assert_eq!(window.mouse_position(), point(px(15.0), px(25.0)));
+                assert_eq!(window.active_touch_count(), 0);
+                assert_eq!(window.touch_stroke(), stroke_before);
+            })
+            .expect("inspect window after unknown touch");
+    });
+
+    // 2. Two-finger pinch [10, 11] on left pane, cancel 10, then start 13 on right pane.
+    touch_at(10, TouchPhase::Started, 60.0, 120.0, Some(1000));
+    // Ignore duplicate Started events for an active ID.
+    touch_at(10, TouchPhase::Started, 250.0, 250.0, Some(1005));
+    app.update(|cx| {
+        window
+            .update(cx, |_, window, _| {
+                assert_eq!(window.active_touch_count(), 1);
+                assert_eq!(window.mouse_position(), point(px(60.0), px(120.0)));
+            })
+            .expect("verify duplicate Started is ignored");
+    });
+    touch_at(11, TouchPhase::Started, 140.0, 120.0, Some(1010));
+    touch_at(10, TouchPhase::Cancelled, 60.0, 120.0, Some(1020));
+    headless.request_frame();
+    assert!(
+        probe
+            .left_taken
+            .borrow()
+            .iter()
+            .any(|g| matches!(g, TouchGesture::PinchEnd { .. })),
+        "left pane receives PinchEnd on cancel"
+    );
+    probe.left_taken.borrow_mut().clear();
+    let stroke_after_cancel = app
+        .update(|cx| {
+            window.update(cx, |_, window, _| {
+                assert_eq!(window.active_touch_count(), 1);
+                window.touch_stroke()
+            })
+        })
+        .expect("read stroke after cancel");
+
+    // Start new finger 13 on right pane, move and release residual 11, then tap 13.
+    touch_at(13, TouchPhase::Started, 300.0, 120.0, Some(1050));
+    let stroke_for_13 = app
+        .update(|cx| {
+            window.update(cx, |_, window, _| {
+                assert_eq!(window.active_touch_count(), 2);
+                assert_eq!(window.mouse_position(), point(px(300.0), px(120.0)));
+                window.touch_stroke()
+            })
+        })
+        .expect("read stroke for finger 13");
+    assert_ne!(
+        stroke_for_13, stroke_after_cancel,
+        "new finger after cancel must advance TouchStrokeId"
+    );
+
+    touch_at(11, TouchPhase::Moved, 40.0, 40.0, Some(1060));
+    app.update(|cx| {
+        window
+            .update(cx, |_, window, _| {
+                assert_eq!(
+                    window.mouse_position(),
+                    point(px(300.0), px(120.0)),
+                    "residual finger move must not jump mouse_position"
+                );
+            })
+            .expect("check mouse position after residual move");
+    });
+    touch_at(11, TouchPhase::Ended, 40.0, 40.0, Some(1070));
+    app.update(|cx| {
+        window
+            .update(cx, |_, window, _| {
+                assert_eq!(window.active_touch_count(), 1);
+                assert_eq!(
+                    window.mouse_position(),
+                    point(px(300.0), px(120.0)),
+                    "residual finger end must not jump mouse_position"
+                );
+            })
+            .expect("check mouse position after residual end");
+    });
+    touch_at(13, TouchPhase::Ended, 300.0, 120.0, Some(1090));
+    headless.request_frame();
+
+    assert!(
+        probe.left_taken.borrow().is_empty(),
+        "left pane must receive no gestures from finger 13 or residual 11, got {:?}",
+        probe.left_taken.borrow()
+    );
+    assert_eq!(
+        probe.right_taken.borrow().as_slice(),
+        &[TouchGesture::Tap {
+            position: point(px(300.0), px(120.0)),
+            count: 1,
+        }],
+        "right pane must claim and receive Tap without restarting pinch"
+    );
+    probe.right_taken.borrow_mut().clear();
+
+    // 3. Cancel at 200ms then new press at 300ms must not trigger old 500ms LongPress timer.
+    touch_at(20, TouchPhase::Started, 300.0, 120.0, None);
+    platform.advance_clock(Duration::from_millis(200));
+    platform.run_until_parked();
+    touch_at(20, TouchPhase::Cancelled, 300.0, 120.0, None);
+    platform.advance_clock(Duration::from_millis(100));
+    platform.run_until_parked();
+    touch_at(21, TouchPhase::Started, 300.0, 120.0, None);
+    platform.advance_clock(Duration::from_millis(200));
+    platform.run_until_parked();
+    headless.request_frame();
+    assert!(
+        probe.right_taken.borrow().is_empty(),
+        "old 500ms timer must not fire LongPress at 200ms of new stroke, got {:?}",
+        probe.right_taken.borrow()
+    );
+
+    // At 500ms after the new press (t=800ms), LongPress fires for the new stroke.
+    platform.advance_clock(Duration::from_millis(300));
+    platform.run_until_parked();
+    headless.request_frame();
+    assert_eq!(
+        probe.right_taken.borrow().as_slice(),
+        &[TouchGesture::LongPress {
+            position: point(px(300.0), px(120.0)),
+        }]
+    );
+    touch_at(21, TouchPhase::Ended, 300.0, 120.0, None);
+}
+
+#[derive(Default)]
+struct ReentrantTouchProbe {
+    toggled_once: Cell<bool>,
+    right_starts: Cell<usize>,
+    right_gestures: RefCell<Vec<TouchGesture>>,
+    left_gestures: RefCell<Vec<TouchGesture>>,
+}
+
+struct ReentrantTouchView {
+    probe: Rc<ReentrantTouchProbe>,
+    left_strokes: Vec<TouchStrokeId>,
+    right_strokes: Vec<TouchStrokeId>,
+}
+
+impl Render for ReentrantTouchView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let left_taken = window.take_touch_gestures_where(|id| self.left_strokes.contains(&id));
+        self.probe.left_gestures.borrow_mut().extend(left_taken);
+        let right_taken = window.take_touch_gestures_where(|id| self.right_strokes.contains(&id));
+        self.probe.right_gestures.borrow_mut().extend(right_taken);
+        let view = cx.entity();
+        let probe = self.probe.clone();
+        div().size_full().child(
+            ui::canvas(
+                |bounds, window, _| {
+                    let left = Bounds::new(bounds.origin, size(px(200.0), bounds.size.height));
+                    let right = Bounds::new(
+                        point(bounds.origin.x + px(200.0), bounds.origin.y),
+                        size(px(200.0), bounds.size.height),
+                    );
+                    [
+                        window.insert_hitbox(left, ui::HitboxBehavior::Normal).id,
+                        window.insert_hitbox(right, ui::HitboxBehavior::Normal).id,
+                    ]
+                },
+                move |_, [left_box, right_box], window, _| {
+                    let view = view.clone();
+                    let probe = probe.clone();
+                    window.on_mouse_event(move |_: &TouchEvent, phase, window, cx| {
+                        if phase != ui::DispatchPhase::Capture {
+                            return;
+                        }
+                        if left_box.is_topmost(window) {
+                            let stroke = window.touch_stroke();
+                            view.update(cx, |this, _| this.left_strokes.push(stroke));
+                            if !probe.toggled_once.replace(true) {
+                                window.set_touch_gestures_enabled(false);
+                                window.set_touch_gestures_enabled(true);
+                            }
+                        } else if right_box.is_topmost(window) {
+                            probe.right_starts.set(probe.right_starts.get() + 1);
+                            let stroke = window.touch_stroke();
+                            view.update(cx, |this, _| this.right_strokes.push(stroke));
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+#[test]
+fn reentrant_disable_reenable_in_first_touch_listener_leaves_no_ghost_contact() {
+    let platform = HeadlessPlatform::new(400, 400, 1.0);
+    let probe = Rc::new(ReentrantTouchProbe::default());
+    let handle = Rc::new(Cell::new(None));
+    let app = Application::with_platform(platform.clone()).run_embedded({
+        let (handle, probe) = (handle.clone(), probe.clone());
+        move |cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(400.0), px(400.0)),
+                ))),
+                ..WindowOptions::default()
+            };
+            let window = cx.open_window(options, |window, cx| {
+                window.set_touch_gestures_enabled(true);
+                cx.new(|_| ReentrantTouchView {
+                    probe,
+                    left_strokes: Vec::new(),
+                    right_strokes: Vec::new(),
+                })
+            });
+            handle.set(Some(window.expect("open headless window")));
+        }
+    });
+    let window: WindowHandle<ReentrantTouchView> = handle.take().expect("window handle");
+    let headless = platform.windows().pop().expect("headless window");
+    headless.request_frame();
+
+    let touch = |id, phase, x, y| {
+        headless.dispatch_input(PlatformInput::Touch(TouchEvent {
+            id: TouchId(id),
+            phase,
+            position: point(px(x), px(y)),
+            ..TouchEvent::default()
+        }));
+    };
+
+    // First contact A triggers set_touch_gestures_enabled(false) then true inside its listener.
+    touch(1, TouchPhase::Started, 80.0, 120.0);
+    touch(1, TouchPhase::Ended, 80.0, 120.0);
+    platform.advance_clock(Duration::from_millis(500));
+    platform.run_until_parked();
+    headless.request_frame();
+
+    app.update(|cx| {
+        window
+            .update(cx, |_, window, _| {
+                assert_eq!(window.active_touch_count(), 0);
+            })
+            .expect("check zero active touches after reentrant reset");
+    });
+    assert!(
+        probe.left_gestures.borrow().is_empty(),
+        "aborted first contact must not emit LongPress or Tap, got {:?}",
+        probe.left_gestures.borrow()
+    );
+
+    // Next contact B on the right pane must start a clean single-finger Tap without pinching.
+    touch(2, TouchPhase::Started, 300.0, 120.0);
+    touch(2, TouchPhase::Ended, 300.0, 120.0);
+    headless.request_frame();
+    assert_eq!(probe.right_starts.get(), 1);
+    assert_eq!(
+        probe.right_gestures.borrow().as_slice(),
+        &[TouchGesture::Tap {
+            position: point(px(300.0), px(120.0)),
+            count: 1,
+        }]
+    );
+}

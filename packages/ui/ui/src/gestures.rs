@@ -197,10 +197,49 @@ impl TouchGestureRecognizer {
         self.touches.len()
     }
 
+    /// Returns whether `id` is part of the active gesture.
+    #[inline]
+    pub(crate) fn contains(&self, id: TouchId) -> bool {
+        self.touches.iter().any(|t| t.id == id)
+    }
+
+    /// Cancels the active gesture and resets tracked gesture contacts to idle.
+    pub(crate) fn cancel_active(
+        &mut self,
+        position: Option<Point<Pixels>>,
+    ) -> Option<TouchGesture> {
+        let fallback_pos = position
+            .or_else(|| self.touches.first().map(|t| t.last_pos))
+            .unwrap_or_default();
+        let gesture = match self.mode {
+            RecognizerMode::EdgeBack { .. } => Some(TouchGesture::EdgeBack(BackPhase::Cancel)),
+            RecognizerMode::Pinching {
+                last_centroid,
+                total_scale,
+                ..
+            } => Some(TouchGesture::PinchEnd {
+                centroid: last_centroid,
+                total_scale,
+            }),
+            RecognizerMode::Panning { axis } => Some(TouchGesture::PanEnd {
+                position: fallback_pos,
+                velocity: Point::default(),
+                axis,
+                cancelled: true,
+            }),
+            RecognizerMode::PossibleTap { .. } | RecognizerMode::Idle => None,
+        };
+        self.touches.clear();
+        self.mode = RecognizerMode::Idle;
+        self.last_tap = None;
+        gesture
+    }
+
     /// Clears all active touch tracking and resets to idle.
     pub fn reset(&mut self) {
         self.touches.clear();
         self.mode = RecognizerMode::Idle;
+        self.last_tap = None;
     }
 
     /// Feeds a [`TouchEvent`] at scheduler timestamp `now_ms` with both scroll axes enabled.
@@ -569,38 +608,11 @@ impl TouchGestureRecognizer {
                 }
             }
             TouchPhase::Cancelled => {
-                self.touches.retain(|t| t.id != event.id);
-                match self.mode {
-                    RecognizerMode::EdgeBack { .. } => {
-                        out.push(TouchGesture::EdgeBack(BackPhase::Cancel));
-                        self.mode = RecognizerMode::Idle;
-                    }
-                    RecognizerMode::Pinching {
-                        last_centroid,
-                        total_scale,
-                        ..
-                    } => {
-                        // Transition to Idle immediately so cancelling the second finger
-                        // never emits a duplicate PinchEnd.
-                        out.push(TouchGesture::PinchEnd {
-                            centroid: last_centroid,
-                            total_scale,
-                        });
-                        self.mode = RecognizerMode::Idle;
-                    }
-                    RecognizerMode::Panning { axis } => {
-                        out.push(TouchGesture::PanEnd {
-                            position: event.position,
-                            velocity: Point::default(),
-                            axis,
-                            cancelled: true,
-                        });
-                        self.mode = RecognizerMode::Idle;
-                    }
-                    RecognizerMode::PossibleTap { .. } => {
-                        self.mode = RecognizerMode::Idle;
-                    }
-                    RecognizerMode::Idle => {}
+                if !self.contains(event.id) {
+                    return out;
+                }
+                if let Some(gesture) = self.cancel_active(Some(event.position)) {
+                    out.push(gesture);
                 }
             }
         }
@@ -875,6 +887,65 @@ mod tests {
         assert!(
             (next_vel_y - 750.0).abs() < 1e-3,
             "expected +750 px/s from post-handoff anchor, got {next_vel_y}"
+        );
+    }
+
+    #[test]
+    fn cancel_guards_unknown_id_and_clears_residual_pinch_contacts() {
+        let dir = Direction::Ltr;
+        let vw = px(390.0);
+        let mut rec = TouchGestureRecognizer::default();
+
+        // Unknown ID cancel must not abort an active pinch.
+        assert!(
+            rec.feed(&touch(10, TouchPhase::Started, 80.0, 120.0), 0, dir, vw)
+                .is_empty()
+        );
+        assert!(matches!(
+            rec.feed(&touch(11, TouchPhase::Started, 160.0, 120.0), 10, dir, vw)
+                .as_slice(),
+            [TouchGesture::PinchStart { .. }]
+        ));
+        assert!(
+            rec.feed(&touch(99, TouchPhase::Cancelled, 10.0, 10.0), 15, dir, vw)
+                .is_empty()
+        );
+        assert_eq!(rec.active_touch_count(), 2);
+        assert!(matches!(
+            rec.feed(&touch(11, TouchPhase::Moved, 200.0, 120.0), 20, dir, vw)
+                .as_slice(),
+            [TouchGesture::PinchUpdate { .. }]
+        ));
+
+        // Cancelling finger 10 emits PinchEnd once and clears all recognizer contacts.
+        assert!(matches!(
+            rec.feed(&touch(10, TouchPhase::Cancelled, 80.0, 120.0), 30, dir, vw)
+                .as_slice(),
+            [TouchGesture::PinchEnd { .. }]
+        ));
+        assert_eq!(rec.active_touch_count(), 0);
+
+        // Residual finger 11 produces no gestures. New finger 13 taps cleanly without pinching.
+        assert!(
+            rec.feed(&touch(11, TouchPhase::Moved, 50.0, 50.0), 40, dir, vw)
+                .is_empty()
+        );
+        assert!(
+            rec.feed(&touch(13, TouchPhase::Started, 300.0, 120.0), 50, dir, vw)
+                .is_empty()
+        );
+        assert_eq!(rec.active_touch_count(), 1);
+        assert!(
+            rec.feed(&touch(11, TouchPhase::Ended, 50.0, 50.0), 60, dir, vw)
+                .is_empty()
+        );
+        assert_eq!(
+            rec.feed(&touch(13, TouchPhase::Ended, 300.0, 120.0), 70, dir, vw)
+                .as_slice(),
+            &[TouchGesture::Tap {
+                position: point(px(300.0), px(120.0)),
+                count: 1,
+            }]
         );
     }
 }
