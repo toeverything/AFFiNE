@@ -16,9 +16,9 @@ const values = new Map<string, string | undefined>([
   ['never-set', undefined],
 ]);
 
-function createFramework() {
+function createFramework(propertyValues = values) {
   const docsService = {
-    propertyValues$: () => of(values),
+    propertyValues$: () => of(propertyValues),
   } as unknown as DocsService;
 
   const framework = new Framework();
@@ -37,8 +37,14 @@ function createFramework() {
   return framework.provider();
 }
 
-async function filter(method: string, value?: string) {
-  const provider = createFramework().get(NumberPropertyFilterProvider);
+async function filter(
+  method: string,
+  value?: string,
+  propertyValues = values
+) {
+  const provider = createFramework(propertyValues).get(
+    NumberPropertyFilterProvider
+  );
   const result = await firstValueFrom(
     provider.filter$({ type: 'property', key: 'n', method, value })
   );
@@ -63,6 +69,24 @@ describe('number property rules', () => {
     expect(await filter('>', '0')).toEqual(['three']);
     expect(await filter('<', '0')).toEqual(['negative']);
     expect(await filter('=', ' 0 ')).toEqual(['zero']);
+  });
+
+  test('comparisons do not treat a whitespace-only document value as 0', async () => {
+    const propertyValues = new Map<string, string | undefined>([
+      ['zero', '0'],
+      ['whitespace', '   '],
+    ]);
+
+    for (const [method, value] of [
+      ['=', '0'],
+      ['≠', '1'],
+      ['>', '-1'],
+      ['<', '1'],
+      ['≥', '0'],
+      ['≤', '0'],
+    ] as const) {
+      expect(await filter(method, value, propertyValues)).toEqual(['zero']);
+    }
   });
 
   test('a cleared value is still reported as empty', async () => {

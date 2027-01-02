@@ -58,8 +58,8 @@ export class NumberPropertyFilterProvider
             return match;
           }
           for (const [id, value] of o) {
-            // a cleared number is stored as '', which Number() turns into 0
-            const numValue = value ? Number(value) : NaN;
+            // a cleared or whitespace-only number is turned into 0 by Number()
+            const numValue = value?.trim() ? Number(value) : NaN;
             switch (method) {
               case '=':
                 if (Math.abs(numValue - filterValue) < Number.EPSILON) {
