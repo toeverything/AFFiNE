@@ -1570,7 +1570,7 @@ fn config_file_dotted_keys_oauth_and_private_key_source_priority_e2e() {
     drop(p1);
 
     // 3. Empty file crypto.privateKey: falls back to AFFINE_PRIVATE_KEY env (environment/true),
-    // and without env reports file/false.
+    // and without env generates and stores a key in the database (database/true).
     let cfg2 = tmp_dir.join("config2.json");
     std::fs::write(&cfg2, serde_json::json!({ "crypto": { "privateKey": "" } }).to_string()).unwrap();
     let p2 = spawn_cfg_server(&db_url, &cfg2, Some("env-private-key"));
@@ -1581,8 +1581,8 @@ fn config_file_dotted_keys_oauth_and_private_key_source_priority_e2e() {
 
     let p3 = spawn_cfg_server(&db_url, &cfg2, None);
     let m5 = gql_authed(p3.addr, &cookie, "{ appConfigMetadata }").await;
-    assert_eq!(m5["data"]["appConfigMetadata"]["crypto"]["privateKey"]["source"], "file");
-    assert_eq!(m5["data"]["appConfigMetadata"]["crypto"]["privateKey"]["configured"], false);
+    assert_eq!(m5["data"]["appConfigMetadata"]["crypto"]["privateKey"]["source"], "database");
+    assert_eq!(m5["data"]["appConfigMetadata"]["crypto"]["privateKey"]["configured"], true);
     drop(p3);
 
     // 4. Root literal dotted key must NOT be expanded into oauth.providers.github, and nested dotted keys
