@@ -8,196 +8,45 @@
 //!   `column.background_color ?? row.background_color ?? default`.
 //! - Tables wider than the available container width expose horizontal scrolling via `code_scroll`.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Ref, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use blocksuite_playground_doc::read::{RichText, TableData, TextAlign as BlockAlign};
 use ui::{FontWeight, Hsla, TextAlign};
 
 use crate::{
-    rich_text::{PreparedRichParagraph, RichParagraph, RichParagraphStyle},
+    rich_text::{LaidOutRichParagraph, PreparedRichParagraph, RichParagraph, RichParagraphStyle},
     theme::TYPOGRAPHY,
 };
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, CodeScroll, EditorTypography, FlowKind, FlowPass, FlowRect,
     FlowTextLayout, InlineAlign, InlineBaseline, InlineStyle, Prim, TableCells, TextSpec,
-    body::TableCellHit, layout_inline,
+    blocks::plain_cache::{PlainCacheLookup, PlainParagraphCache, PlainParagraphStyleBits},
+    body::TableCellHit,
+    layout_inline,
 };
 
 type BaseFontKey = (ui::SharedString, u32, ui::FontStyle);
 type BaseFontEntry = (BaseFontKey, ui::ResolvedFont);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct HslaBits(u32, u32, u32, u32);
-
-impl HslaBits {
-    fn from_hsla(c: Hsla) -> Self {
-        Self(c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits())
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PlainParagraphStyleBits {
-    theme: crate::theme::PlaygroundTheme,
-    align: (TextAlign, BlockAlign),
-    metrics: (u32, u32, bool, u32, Option<u32>, u32),
-    colors: (HslaBits, HslaBits, u32, u32),
-    env: (u32, u32, (u64, usize), usize),
-}
-
-impl PlainParagraphStyleBits {
-    #[inline]
-    fn from_style(
-        s: &RichParagraphStyle,
-        width: u32,
-        block_align: BlockAlign,
-        font_cache_key: (u64, usize),
-        text_system_ptr: usize,
-    ) -> Self {
-        Self {
-            theme: s.theme,
-            align: (s.align, block_align),
-            metrics: (
-                s.font_size.to_bits(),
-                s.base_weight.0.to_bits(),
-                s.base_italic,
-                s.line_height.to_bits(),
-                s.baseline_offset.map(f32::to_bits),
-                s.letter_spacing.to_bits(),
-            ),
-            colors: (
-                HslaBits::from_hsla(s.text_color),
-                HslaBits::from_hsla(s.code_border),
-                s.code_border_width.to_bits(),
-                s.code_radius.to_bits(),
-            ),
-            env: (s.dpr.to_bits(), width, font_cache_key, text_system_ptr),
-        }
-    }
-}
-
-struct AdjacentPlainParagraph {
-    next_block_idx: usize,
-    text: ui::SharedString,
-    font_family: ui::SharedString,
-    bits: PlainParagraphStyleBits,
-    layout: Arc<crate::rich_text::LaidOutRichParagraph>,
-}
-
-impl AdjacentPlainParagraph {
-    #[inline]
-    fn matches_style(&self, bits: PlainParagraphStyleBits, family: &ui::SharedString) -> bool {
-        self.bits == bits
-            && (std::ptr::eq(self.font_family.as_str(), family.as_str())
-                || self.font_family == *family)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct PassTextCache {
     fonts: [Option<BaseFontEntry>; 6],
     text_template: Option<(RichParagraphStyle, bool)>,
-    adjacent_plain_paragraph: Option<AdjacentPlainParagraph>,
-    suppress_adjacent_plain_publish: bool,
+    plain_cache: Option<Box<PlainParagraphCache>>,
 }
 
 impl PassTextCache {
-    #[inline]
-    pub(super) fn adjacent_plain_flags(&self) -> (bool, bool) {
-        (
-            self.adjacent_plain_paragraph.is_some(),
-            !self.suppress_adjacent_plain_publish,
-        )
-    }
-
-    #[inline]
-    pub(super) fn set_adjacent_plain_publish_hint(&mut self, may_publish: bool) {
-        self.suppress_adjacent_plain_publish = !may_publish;
-    }
-
-    #[inline]
-    pub(super) fn clear_adjacent_plain_paragraph(&mut self) {
-        if self.adjacent_plain_paragraph.is_some() {
-            self.adjacent_plain_paragraph = None;
-        }
-    }
-
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn take_adjacent_plain_paragraph(
-        &mut self,
-        block_idx: usize,
-        plain: &str,
-        width_bits: u32,
-        block_align: BlockAlign,
-        style: &RichParagraphStyle,
-        font_cache_key: (u64, usize),
-        text_system_ptr: usize,
-    ) -> Option<(
-        Arc<crate::rich_text::LaidOutRichParagraph>,
-        ui::SharedString,
-    )> {
-        let slot = self.adjacent_plain_paragraph.as_mut()?;
-        if slot.next_block_idx != block_idx || slot.text.as_str() != plain {
-            return None;
-        }
-        let bits = PlainParagraphStyleBits::from_style(
-            style,
-            width_bits,
-            block_align,
-            font_cache_key,
-            text_system_ptr,
-        );
-        if slot.matches_style(bits, &style.font_family) {
-            slot.next_block_idx = block_idx.saturating_add(1);
-            return Some((Arc::clone(&slot.layout), slot.text.clone()));
-        }
-        None
-    }
-
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn store_adjacent_plain_paragraph(
-        &mut self,
-        next_block_idx: usize,
-        text: ui::SharedString,
-        width_bits: u32,
-        block_align: BlockAlign,
-        style: &RichParagraphStyle,
-        font_cache_key: (u64, usize),
-        text_system_ptr: usize,
-        layout: Arc<crate::rich_text::LaidOutRichParagraph>,
-    ) {
-        let bits = PlainParagraphStyleBits::from_style(
-            style,
-            width_bits,
-            block_align,
-            font_cache_key,
-            text_system_ptr,
-        );
-        if let Some(slot) = self.adjacent_plain_paragraph.as_mut()
-            && slot.matches_style(bits, &style.font_family)
-        {
-            slot.next_block_idx = next_block_idx;
-            slot.text = text;
-            slot.layout = layout;
-            return;
-        }
-        self.adjacent_plain_paragraph = Some(AdjacentPlainParagraph {
-            next_block_idx,
-            text,
-            font_family: style.font_family.clone(),
-            bits,
-            layout,
-        });
-    }
-
-    fn style_template(
+    fn ensure_style_template(
         &mut self,
         input: &super::FlowInput<'_>,
         container_text_style: &super::ContainerTextStyle,
         dpr: f32,
-    ) -> (RichParagraphStyle, bool) {
+    ) -> (&RichParagraphStyle, bool) {
         let (template, has_workspace_index) = self.text_template.get_or_insert_with(|| {
             let family = container_text_style
                 .font_family
@@ -211,24 +60,57 @@ impl PassTextCache {
             style.dpr = dpr;
             (style, has_workspace_index)
         });
-        (template.clone(), *has_workspace_index)
+        (template, *has_workspace_index)
+    }
+
+    #[cfg(test)]
+    pub(super) fn plain_cache_len(&self) -> usize {
+        self.plain_cache.as_ref().map_or(0, |c| c.len())
+    }
+
+    #[cfg(test)]
+    pub(super) fn lookup_plain_with_style(
+        &mut self,
+        plain: &str,
+        width_bits: u32,
+        block_align: BlockAlign,
+        style: &RichParagraphStyle,
+        font_cache_key: (u64, usize),
+        text_system_ptr: usize,
+    ) -> PlainCacheLookup {
+        let bits = PlainParagraphStyleBits::from_style(
+            style,
+            width_bits,
+            block_align,
+            font_cache_key,
+            text_system_ptr,
+        );
+        self.plain_cache
+            .get_or_insert_with(|| Box::new(PlainParagraphCache::new()))
+            .lookup_or_mark_seen(plain, &style.font_family, bits)
     }
 }
 
-fn apply_block_text_spec(
+fn apply_block_text_spec_from_template(
+    template: &RichParagraphStyle,
     style: &mut RichParagraphStyle,
     container_weight: Option<f32>,
     spec: &TextSpec,
     ink: Hsla,
     align: BlockAlign,
 ) {
-    if spec.font_size.to_bits() != style.font_size.to_bits() {
-        // Inline code is 3px smaller than the block text and scales its box.
+    if spec.font_size.to_bits() != template.font_size.to_bits() {
+        // Inline code is 3px smaller than the block text and scales its box
+        // from the clean theme template (never compounding in place).
         let code_font_size = (spec.font_size - 3.0).max(8.0);
-        let code_scale = code_font_size / style.code_font_size;
+        let code_scale = code_font_size / template.code_font_size;
         style.code_font_size = code_font_size;
-        style.code_baseline *= code_scale;
-        style.code_descent *= code_scale;
+        style.code_baseline = template.code_baseline * code_scale;
+        style.code_descent = template.code_descent * code_scale;
+    } else {
+        style.code_font_size = template.code_font_size;
+        style.code_baseline = template.code_baseline;
+        style.code_descent = template.code_descent;
     }
     let base_weight = match container_weight {
         Some(weight) if spec.font_weight <= 400.0 => weight,
@@ -247,7 +129,106 @@ fn apply_block_text_spec(
     style.text_color = ink;
 }
 
-pub(super) type PassFonts = RefCell<PassTextCache>;
+#[derive(Default)]
+pub(super) struct PassFonts {
+    pub(super) cache: RefCell<PassTextCache>,
+    scratch_style: RefCell<Option<RichParagraphStyle>>,
+}
+
+impl PassFonts {
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lookup_plain_paragraph(
+        &self,
+        input: &super::FlowInput<'_>,
+        container_text_style: &super::ContainerTextStyle,
+        dpr: f32,
+        spec: &TextSpec,
+        ink: Hsla,
+        width_bits: u32,
+        block_align: BlockAlign,
+        font_cache_key: (u64, usize),
+        text_system_ptr: usize,
+        plain: &str,
+    ) -> Option<(PlainCacheLookup, PlainParagraphStyleBits)> {
+        let mut cache = self.cache.borrow_mut();
+        let (template, _) = cache.ensure_style_template(input, container_text_style, dpr);
+        if template.gfx_per_delta_rtl {
+            return None;
+        }
+        let bits = PlainParagraphStyleBits::from_template_and_spec(
+            template,
+            container_text_style.font_weight,
+            spec,
+            ink,
+            width_bits,
+            block_align,
+            dpr,
+            font_cache_key,
+            text_system_ptr,
+        );
+        let family = template.font_family.clone();
+        let plain_cache = cache
+            .plain_cache
+            .get_or_insert_with(|| Box::new(PlainParagraphCache::new()));
+        let lookup = plain_cache.lookup_or_mark_seen(plain, &family, bits);
+        Some((lookup, bits))
+    }
+
+    #[inline]
+    pub(super) fn store_plain_paragraph(
+        &self,
+        fingerprint: u64,
+        text: ui::SharedString,
+        font_family: ui::SharedString,
+        bits: PlainParagraphStyleBits,
+        plain_utf16_len: usize,
+        layout: Arc<LaidOutRichParagraph>,
+    ) {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(plain_cache) = cache.plain_cache.as_mut() {
+            plain_cache.store(
+                fingerprint,
+                text,
+                font_family,
+                bits,
+                plain_utf16_len,
+                layout,
+            );
+        }
+    }
+
+    #[inline]
+    pub(super) fn prepare_style(
+        &self,
+        input: &super::FlowInput<'_>,
+        container_text_style: &super::ContainerTextStyle,
+        dpr: f32,
+        spec: &TextSpec,
+        ink: Hsla,
+        align: BlockAlign,
+    ) -> Option<(Ref<'_, RichParagraphStyle>, bool)> {
+        let has_workspace_index = {
+            let mut cache = self.cache.borrow_mut();
+            let (template, has_workspace_index) =
+                cache.ensure_style_template(input, container_text_style, dpr);
+            let mut scratch_slot = self.scratch_style.borrow_mut();
+            let style = scratch_slot.get_or_insert_with(|| template.clone());
+            apply_block_text_spec_from_template(
+                template,
+                style,
+                container_text_style.font_weight,
+                spec,
+                ink,
+                align,
+            );
+            has_workspace_index
+        };
+        Ref::filter_map(self.scratch_style.borrow(), Option::as_ref)
+            .ok()
+            .map(|style| (style, has_workspace_index))
+    }
+}
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
 const COLUMN_MAX_WIDTH: f32 = 240.0;
@@ -304,25 +285,21 @@ fn resolve_table_bg(raw: Option<&str>, theme: crate::theme::PlaygroundTheme) -> 
 }
 
 impl FlowPass<'_> {
-    #[inline]
-    pub(super) fn clear_adjacent_plain_paragraph_cache(&self) {
-        self.resolved_fonts
-            .borrow_mut()
-            .clear_adjacent_plain_paragraph();
-    }
-
     pub(super) fn prepare_block_text<'a>(
         &self,
         text: &'a RichText,
         spec: &TextSpec,
         ink: Hsla,
         align: BlockAlign,
-    ) -> Option<(PreparedRichParagraph<'a>, RichParagraphStyle)> {
-        let (mut style, has_workspace_index) = self.resolved_fonts.borrow_mut().style_template(
+    ) -> Option<(PreparedRichParagraph<'a>, Ref<'_, RichParagraphStyle>)> {
+        let (style, has_workspace_index) = self.resolved_fonts.prepare_style(
             self.input,
-            &self.container_text_style,
+            self.container_text_style,
             self.window.scale_factor(),
-        );
+            spec,
+            ink,
+            align,
+        )?;
         let paragraph = RichParagraph::prepare_from_delta(
             &text.delta,
             self.input.locale,
@@ -349,13 +326,6 @@ impl FlowPass<'_> {
             },
         )
         .ok()?;
-        apply_block_text_spec(
-            &mut style,
-            self.container_text_style.font_weight,
-            spec,
-            ink,
-            align,
-        );
         Some((paragraph, style))
     }
 
@@ -376,6 +346,7 @@ impl FlowPass<'_> {
         };
         if let Some((_, handle)) = self
             .resolved_fonts
+            .cache
             .borrow()
             .fonts
             .iter()
@@ -395,6 +366,7 @@ impl FlowPass<'_> {
         let handle = self.window.text_system().resolve_font_handle(&font)?;
         if let Some(slot) = self
             .resolved_fonts
+            .cache
             .borrow_mut()
             .fonts
             .iter_mut()
@@ -407,7 +379,7 @@ impl FlowPass<'_> {
 
     pub(super) fn layout_block_text(
         &self,
-        prepared: Option<(PreparedRichParagraph<'_>, RichParagraphStyle)>,
+        prepared: Option<(PreparedRichParagraph<'_>, Ref<'_, RichParagraphStyle>)>,
         plain: &str,
         spec: &TextSpec,
         ink: Hsla,
@@ -446,7 +418,6 @@ impl FlowPass<'_> {
         width: f32,
         is_focused: bool,
     ) -> BlockBody {
-        self.clear_adjacent_plain_paragraph_cache();
         let axis = crate::database::InlineAxis::new(self.direction, width);
         let ordered_cols = axis.order_indices(data.columns.len());
         let spec = self
@@ -1484,7 +1455,7 @@ mod tests {
 
     #[test]
     fn pass_text_cache_matches_uncached_styles_across_heterogeneous_blocks() {
-        use super::{PassTextCache, apply_block_text_spec};
+        use super::PassFonts;
         use blocksuite_playground_doc::{
             read::TextAlign as BlockAlign,
             schema::{BlockSpec, ParagraphType},
@@ -1500,46 +1471,65 @@ mod tests {
         };
 
         let assert_style_eq = |actual: &RichParagraphStyle, expected: &RichParagraphStyle| {
-            assert_eq!(actual.theme, expected.theme);
-            assert_eq!(actual.font_family, expected.font_family);
-            assert_eq!(actual.code_font_family, expected.code_font_family);
-            assert_eq!(actual.font_size.to_bits(), expected.font_size.to_bits());
-            assert_eq!(actual.base_weight, expected.base_weight);
-            assert_eq!(actual.base_italic, expected.base_italic);
-            assert_eq!(actual.line_height.to_bits(), expected.line_height.to_bits());
-            assert_eq!(actual.baseline_offset, expected.baseline_offset);
-            assert_eq!(
-                actual.letter_spacing.to_bits(),
-                expected.letter_spacing.to_bits()
-            );
-            assert_eq!(actual.align, expected.align);
-            assert_eq!(actual.text_color, expected.text_color);
-            assert_eq!(actual.link_color, expected.link_color);
-            assert_eq!(actual.code_bg, expected.code_bg);
-            assert_eq!(actual.code_fg, expected.code_fg);
-            assert_eq!(
-                actual.code_font_size.to_bits(),
-                expected.code_font_size.to_bits()
-            );
-            assert_eq!(actual.code_border, expected.code_border);
-            assert_eq!(actual.code_border_width, expected.code_border_width);
-            assert_eq!(actual.code_radius, expected.code_radius);
-            assert_eq!(actual.code_padding_x, expected.code_padding_x);
-            assert_eq!(actual.code_padding_bottom, expected.code_padding_bottom);
-            assert_eq!(
-                actual.code_baseline.to_bits(),
-                expected.code_baseline.to_bits()
-            );
-            assert_eq!(
-                actual.code_descent.to_bits(),
-                expected.code_descent.to_bits()
-            );
-            assert_eq!(actual.reference_divider, expected.reference_divider);
-            assert_eq!(actual.icon_color, expected.icon_color);
-            assert_eq!(actual.chip_bg, expected.chip_bg);
-            assert_eq!(actual.chip_fg, expected.chip_fg);
-            assert_eq!(actual.dpr.to_bits(), expected.dpr.to_bits());
-            assert_eq!(actual.gfx_per_delta_rtl, expected.gfx_per_delta_rtl);
+            // Destructure every RichParagraphStyle field so new fields require an explicit check.
+            let RichParagraphStyle {
+                theme,
+                font_family,
+                code_font_family,
+                font_size,
+                base_weight,
+                base_italic,
+                line_height,
+                baseline_offset,
+                letter_spacing,
+                align,
+                text_color,
+                link_color,
+                code_bg,
+                code_fg,
+                code_font_size,
+                code_border,
+                code_border_width,
+                code_radius,
+                code_padding_x,
+                code_padding_bottom,
+                code_baseline,
+                code_descent,
+                reference_divider,
+                icon_color,
+                chip_bg,
+                chip_fg,
+                dpr,
+                gfx_per_delta_rtl,
+            } = actual;
+            assert_eq!(*theme, expected.theme);
+            assert_eq!(font_family, &expected.font_family);
+            assert_eq!(code_font_family, &expected.code_font_family);
+            assert_eq!(font_size.to_bits(), expected.font_size.to_bits());
+            assert_eq!(*base_weight, expected.base_weight);
+            assert_eq!(*base_italic, expected.base_italic);
+            assert_eq!(line_height.to_bits(), expected.line_height.to_bits());
+            assert_eq!(*baseline_offset, expected.baseline_offset);
+            assert_eq!(letter_spacing.to_bits(), expected.letter_spacing.to_bits());
+            assert_eq!(*align, expected.align);
+            assert_eq!(*text_color, expected.text_color);
+            assert_eq!(*link_color, expected.link_color);
+            assert_eq!(*code_bg, expected.code_bg);
+            assert_eq!(*code_fg, expected.code_fg);
+            assert_eq!(code_font_size.to_bits(), expected.code_font_size.to_bits());
+            assert_eq!(*code_border, expected.code_border);
+            assert_eq!(*code_border_width, expected.code_border_width);
+            assert_eq!(*code_radius, expected.code_radius);
+            assert_eq!(*code_padding_x, expected.code_padding_x);
+            assert_eq!(*code_padding_bottom, expected.code_padding_bottom);
+            assert_eq!(code_baseline.to_bits(), expected.code_baseline.to_bits());
+            assert_eq!(code_descent.to_bits(), expected.code_descent.to_bits());
+            assert_eq!(*reference_divider, expected.reference_divider);
+            assert_eq!(*icon_color, expected.icon_color);
+            assert_eq!(*chip_bg, expected.chip_bg);
+            assert_eq!(*chip_fg, expected.chip_fg);
+            assert_eq!(dpr.to_bits(), expected.dpr.to_bits());
+            assert_eq!(*gfx_per_delta_rtl, expected.gfx_per_delta_rtl);
         };
 
         let uncached_style = |input: &FlowInput<'_>,
@@ -1648,7 +1638,7 @@ mod tests {
             }
 
             for container in &containers {
-                let mut cache = PassTextCache::default();
+                let fonts = PassFonts::default();
                 let dpr = 2.0;
                 let cases = [
                     (
@@ -1684,14 +1674,48 @@ mod tests {
                         palette.text_primary,
                         BlockAlign::Left,
                     ),
+                    // Repeat H1 -> Text -> 10px to prove code_baseline/code_descent never compound.
+                    (
+                        paragraph_spec(ParagraphType::H1),
+                        palette.text_primary,
+                        BlockAlign::Left,
+                    ),
+                    (
+                        paragraph_spec(ParagraphType::Text),
+                        palette.text_primary,
+                        BlockAlign::Left,
+                    ),
                 ];
                 for (spec, ink, align) in cases {
-                    let (mut actual, has_workspace_index) =
-                        cache.style_template(&input, container, dpr);
+                    let (actual, has_workspace_index) = fonts
+                        .prepare_style(&input, container, dpr, &spec, ink, align)
+                        .expect("style");
                     assert!(!has_workspace_index);
-                    apply_block_text_spec(&mut actual, container.font_weight, &spec, ink, align);
                     let expected = uncached_style(&input, container, dpr, &spec, ink, align);
                     assert_style_eq(&actual, &expected);
+                    let bits_from_style = super::PlainParagraphStyleBits::from_style(
+                        &actual,
+                        600.0f32.to_bits(),
+                        align,
+                        (1, 2),
+                        3,
+                    );
+                    let bits_from_template = {
+                        let mut cache = fonts.cache.borrow_mut();
+                        let (template, _) = cache.ensure_style_template(&input, container, dpr);
+                        super::PlainParagraphStyleBits::from_template_and_spec(
+                            template,
+                            container.font_weight,
+                            &spec,
+                            ink,
+                            600.0f32.to_bits(),
+                            align,
+                            dpr,
+                            (1, 2),
+                            3,
+                        )
+                    };
+                    assert!(bits_from_style == bits_from_template);
                     // Static default family keeps pointer identity across clones.
                     if container.font_family.is_none() {
                         assert_eq!(actual.font_family.as_str(), crate::theme::FONT_SANS);

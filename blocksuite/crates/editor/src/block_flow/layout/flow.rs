@@ -49,24 +49,20 @@ impl<'a> FlowPass<'a> {
                 .text_preedit
                 .is_some_and(|preedit| preedit.is_hidden(&node.id))
             {
-                self.clear_adjacent_plain_paragraph_cache();
                 continue;
             }
             if let Some(level) = collapsed_heading {
                 match node.heading_level() {
                     Some(next) if next <= level => collapsed_heading = None,
                     _ => {
-                        self.clear_adjacent_plain_paragraph_cache();
                         continue;
                     }
                 }
             }
             if node.is_edgeless_only() {
-                self.clear_adjacent_plain_paragraph_cache();
                 continue;
             }
             if let BlockContent::Transcription(_) = node.content {
-                self.clear_adjacent_plain_paragraph_cache();
                 self.flow_transcription(
                     &node.children,
                     x,
@@ -75,7 +71,6 @@ impl<'a> FlowPass<'a> {
                     inherited_align,
                     env,
                 );
-                self.clear_adjacent_plain_paragraph_cache();
                 continue;
             }
 
@@ -94,30 +89,8 @@ impl<'a> FlowPass<'a> {
                 list_depth: u16::try_from(list_depth).unwrap_or(u16::MAX),
                 align,
             };
-            let may_publish = self.dirty.is_none()
-                && matches!(
-                    (&node.content, nodes.get(idx + 1).map(|next| &next.content)),
-                    (
-                        BlockContent::Paragraph {
-                            kind: blocksuite_playground_doc::schema::ParagraphType::Text,
-                            text: current,
-                            ..
-                        },
-                        Some(BlockContent::Paragraph {
-                            kind: blocksuite_playground_doc::schema::ParagraphType::Text,
-                            text: next,
-                            ..
-                        }),
-                    ) if current.plain == next.plain
-                );
-            self.resolved_fonts
-                .borrow_mut()
-                .set_adjacent_plain_publish_hint(may_publish);
             let body = match self.reuse_clean_body(&node.id) {
-                Some(cached) => {
-                    self.clear_adjacent_plain_paragraph_cache();
-                    cached
-                }
+                Some(cached) => cached,
                 None => self.body_for(node, args, env),
             };
             let (margin_top, height, margin_bottom, kind) =
@@ -173,7 +146,6 @@ impl<'a> FlowPass<'a> {
                 _ => (!folded, 0),
             };
             if shows_children && !node.children.is_empty() {
-                self.clear_adjacent_plain_paragraph_cache();
                 if is_callout {
                     // Horizontal callout layout (`callout-block-styles.ts:11`, `padding: 5px 10px`):
                     // emoji sits at `(x + 10, block_top + 5)` and child content starts on the
@@ -262,7 +234,6 @@ impl<'a> FlowPass<'a> {
                     self.pending_margin =
                         Some(self.pending_margin.unwrap_or(0.0).max(margin_bottom));
                 }
-                self.clear_adjacent_plain_paragraph_cache();
             }
 
             if folded && let Some(level) = node.heading_level() {
