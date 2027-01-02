@@ -2327,4 +2327,359 @@ mod tests {
         assert!(!Arc::ptr_eq(&forced_16.layout, &unforced.layout));
         assert!(!Arc::ptr_eq(&forced_12.layout, &forced_16.layout));
     }
+
+    #[test]
+    fn recent_shapes_eviction_skips_force_width_caps_batch_and_respects_font_generation() {
+        let platform = Arc::new(StubTextSystem::new(20));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let win = WindowTextSystem::new(text_system.clone());
+        let font = crate::font("EvictTestSans");
+        let make_runs = |s: &str| {
+            [TextRun {
+                len: s.len(),
+                font: font.clone(),
+                ..TextRun::default()
+            }]
+        };
+
+        // 1. Evicting a forced-width line stores only the unforced base in RecentShapes.
+        let line_f = "evict-force-width-only-keeps-unforced";
+        let runs_f = make_runs(line_f);
+        let forced_12 = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_f),
+            px(15.0),
+            &runs_f,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        assert_eq!(forced_12.runs[0].glyphs[1].position.x, px(12.0));
+        assert_eq!(win.line_layout_cache.recent_shapes_counts(), (0, 0));
+        drop(forced_12);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (0, 0));
+        assert_eq!(
+            win.line_layout_cache.recent_shapes_counts(),
+            (1, 0),
+            "only the unforced base line enters RecentShapes on eviction"
+        );
+
+        let calls_after_evict = platform.layout_calls.load(Ordering::Relaxed);
+        let unforced = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_f),
+            px(15.0),
+            &runs_f,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(
+            platform.layout_calls.load(Ordering::Relaxed),
+            calls_after_evict
+        );
+        assert_eq!(unforced.runs[0].glyphs[1].position.x, px(20.0));
+        assert_eq!(win.line_layout_cache.recent_shapes_counts(), (0, 0));
+
+        // 2. Evicting a line after add_fonts never writes stale-generation layouts to RecentShapes.
+        let line_g = "evict-font-generation-guard";
+        let runs_g = make_runs(line_g);
+        let stale = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_g),
+            px(15.0),
+            &runs_g,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(stale.runs[0].glyphs[1].position.x, px(20.0));
+        drop(stale);
+        win.finish_frame();
+        platform.glyph_step.store(30, Ordering::Relaxed);
+        text_system.add_fonts(Vec::new()).unwrap();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.previous_frame_counts(), (0, 0));
+        assert_eq!(win.line_layout_cache.recent_shapes_counts(), (0, 0));
+        let fresh = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_g),
+            px(15.0),
+            &runs_g,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(fresh.runs[0].glyphs[1].position.x, px(30.0));
+        drop(fresh);
+        win.finish_frame();
+        win.finish_frame();
+        assert_eq!(win.line_layout_cache.recent_shapes_counts(), (1, 0));
+
+        // 3. Single-frame eviction caps inserts at one RecentShapes generation budget.
+        let prefix = "z".repeat(250);
+        for i in 0..160_usize {
+            let text = format!("{prefix}-{i:04}");
+            let runs = make_runs(&text);
+            let _ = win.shape_line_borrowed_with_direction(
+                LineText::Borrowed(&text),
+                px(15.0),
+                &runs,
+                None,
+                BaseDirection::Ltr,
+            );
+        }
+        assert_eq!(
+            win.line_layout_cache.recent_shapes_counts(),
+            (1, 0),
+            "same-frame shaping must not write or flip RecentShapes"
+        );
+        win.finish_frame();
+        win.finish_frame();
+        let (cur, old) = win.line_layout_cache.recent_shapes_counts();
+        assert_eq!(old, 0, "single-frame eviction must not rotate RecentShapes");
+        assert!(
+            cur <= 70 && cur > 0,
+            "single-frame eviction must stop once one generation budget fills (got {cur})"
+        );
+        assert!(
+            win.line_layout_cache.recent_shapes_glyphs()
+                <= crate::fast::text::RECENT_GLYPHS_PER_GENERATION,
+            "RecentShapes current_glyphs must never exceed RECENT_GLYPHS_PER_GENERATION"
+        );
+
+        // 4. An oversized single line (16,385 glyphs) is skipped and multi-line boundary
+        // crossing never exceeds RECENT_GLYPHS_PER_GENERATION.
+        let platform_cap = Arc::new(StubTextSystem::new(10));
+        let text_system_cap = Arc::new(TextSystem::new(platform_cap));
+        let win_cap = WindowTextSystem::new(text_system_cap);
+        let oversized = "q".repeat(crate::fast::text::RECENT_GLYPHS_PER_GENERATION + 1);
+        let oversized_runs = make_runs(&oversized);
+        let _ = win_cap.shape_line_borrowed_with_direction(
+            LineText::Borrowed(&oversized),
+            px(15.0),
+            &oversized_runs,
+            None,
+            BaseDirection::Ltr,
+        );
+        win_cap.finish_frame();
+        win_cap.finish_frame();
+        assert_eq!(win_cap.line_layout_cache.recent_shapes_counts(), (0, 0));
+        assert_eq!(win_cap.line_layout_cache.recent_shapes_glyphs(), 0);
+
+        let chunk_line = "b".repeat(5_000);
+        for i in 0..4_usize {
+            let text = format!("{chunk_line}-{i}");
+            let runs = make_runs(&text);
+            let _ = win_cap.shape_line_borrowed_with_direction(
+                LineText::Borrowed(&text),
+                px(15.0),
+                &runs,
+                None,
+                BaseDirection::Ltr,
+            );
+        }
+        win_cap.finish_frame();
+        win_cap.finish_frame();
+        assert!(
+            win_cap.line_layout_cache.recent_shapes_glyphs()
+                <= crate::fast::text::RECENT_GLYPHS_PER_GENERATION
+        );
+        assert_eq!(win_cap.line_layout_cache.recent_shapes_counts(), (3, 0));
+    }
+
+    #[test]
+    fn shape_text_skips_stale_wrapped_cache_write_on_reentrant_font_generation() {
+        let platform = Arc::new(StubTextSystem::new(10));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let win = WindowTextSystem::new(text_system.clone());
+        let runs = [TextRun {
+            len: 3,
+            font: font("WrapGenSans"),
+            ..TextRun::default()
+        }];
+
+        let platform_hook = platform.clone();
+        let text_system_hook = text_system.clone();
+        *platform.on_layout.lock() = Some(Box::new(move || {
+            platform_hook.glyph_step.store(20, Ordering::Relaxed);
+            text_system_hook.add_fonts(Vec::new()).unwrap();
+        }));
+
+        let first = win
+            .shape_text(
+                SharedString::from("abc"),
+                px(15.0),
+                &runs,
+                Some(px(200.0)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(first[0].width(), px(30.0));
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 1);
+
+        let second = win
+            .shape_text(
+                SharedString::from("abc"),
+                px(15.0),
+                &runs,
+                Some(px(200.0)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(second[0].width(), px(60.0));
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 2);
+
+        let third = win
+            .shape_text(
+                SharedString::from("abc"),
+                px(15.0),
+                &runs,
+                Some(px(200.0)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(third[0].width(), px(60.0));
+        assert_eq!(platform.layout_calls.load(Ordering::Relaxed), 2);
+        assert!(Arc::ptr_eq(&third[0].layout, &second[0].layout));
+    }
+
+    #[test]
+    fn line_slot_moved_preserves_replay_identity_across_promotion_chunks_and_compaction() {
+        let platform = Arc::new(StubTextSystem::new(10));
+        let text_system = Arc::new(TextSystem::new(platform.clone()));
+        let win = WindowTextSystem::new(text_system);
+        let font = font("ReplaySlotSans");
+        let make_runs = |s: &str| {
+            [TextRun {
+                len: s.len(),
+                font: font.clone(),
+                ..TextRun::default()
+            }]
+        };
+
+        // (a) F1 records forced line A. F2 promotes A via lookup then replays F1.
+        // F3 replays only the second half of F2 and keeps A without external Arc holders.
+        let line_a = "replay-promoted-then-reused";
+        let runs_a = make_runs(line_a);
+        let f1_start = win.layout_index();
+        let forced_a_ptr = {
+            let shaped = win.shape_line_borrowed_with_direction(
+                LineText::Borrowed(line_a),
+                px(15.0),
+                &runs_a,
+                Some(px(12.0)),
+                BaseDirection::Ltr,
+            );
+            Arc::as_ptr(&shaped.layout)
+        };
+        let f1_end = win.layout_index();
+        win.finish_frame();
+
+        let _promoted = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_a),
+            px(15.0),
+            &runs_a,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        drop(_promoted);
+        let f2_mid = win.layout_index();
+        win.reuse_layouts(f1_start..f1_end);
+        let f2_end = win.layout_index();
+        win.finish_frame();
+
+        let calls_before_f3 = platform.layout_calls.load(Ordering::Relaxed);
+        win.reuse_layouts(f2_mid..f2_end);
+        win.finish_frame();
+        let replayed = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(line_a),
+            px(15.0),
+            &runs_a,
+            Some(px(12.0)),
+            BaseDirection::Ltr,
+        );
+        assert_eq!(Arc::as_ptr(&replayed.layout), forced_a_ptr);
+        assert_eq!(
+            platform.layout_calls.load(Ordering::Relaxed),
+            calls_before_f3
+        );
+        drop(replayed);
+        win.finish_frame();
+        win.finish_frame();
+
+        // (b) Cross 255/256 chunk boundary, swap, non-swap merge, and sparse compaction before reuse.
+        let mut held = Vec::new();
+        let mut ptrs = Vec::new();
+        let start = win.layout_index();
+        for i in 0..300_usize {
+            let text = format!("chunk-boundary-line-{i:04}");
+            let runs = make_runs(&text);
+            let shaped = win.shape_line_borrowed_with_direction(
+                LineText::Borrowed(&text),
+                px(15.0),
+                &runs,
+                None,
+                BaseDirection::Ltr,
+            );
+            ptrs.push((text, Arc::as_ptr(&shaped.layout)));
+            if i == 0 || i == 255 || i == 256 || i == 299 {
+                held.push(shaped);
+            }
+        }
+        let end = win.layout_index();
+        win.finish_frame();
+
+        // Drop all unheld lines so sparse compaction runs on previous_frame, while current_frame
+        // has fewer entries (non-swap merge path) with duplicate reuse of boundary lines.
+        let calls_after_fill = platform.layout_calls.load(Ordering::Relaxed);
+        let small_start = win.layout_index();
+        for &ix in &[0_usize, 255, 256, 299] {
+            let (ref text, ptr) = ptrs[ix];
+            let runs = make_runs(text);
+            let hit = win.shape_line_borrowed_with_direction(
+                LineText::Borrowed(text),
+                px(15.0),
+                &runs,
+                None,
+                BaseDirection::Ltr,
+            );
+            assert_eq!(Arc::as_ptr(&hit.layout), ptr);
+        }
+        let small_end = win.layout_index();
+        win.reuse_layouts(start.clone()..end.clone());
+        // Repeat the same range to exercise Moved(new_ix) and duplicate used_lines in non-swap merge.
+        win.reuse_layouts(start..end);
+        win.truncate_layouts(small_end);
+        win.finish_frame();
+
+        // Keep only 4 held lines and add 1 fresh line to force sparse compaction + non-swap merge.
+        let extra = "post-compaction-extra-line";
+        let extra_runs = make_runs(extra);
+        let extra_start = win.layout_index();
+        let extra_ptr = Arc::as_ptr(
+            &win.shape_line_borrowed_with_direction(
+                LineText::Borrowed(extra),
+                px(15.0),
+                &extra_runs,
+                None,
+                BaseDirection::Ltr,
+            )
+            .layout,
+        );
+        let extra_end = win.layout_index();
+        win.finish_frame();
+
+        win.reuse_layouts(extra_start..extra_end);
+        win.finish_frame();
+        let calls_before_verify = platform.layout_calls.load(Ordering::Relaxed);
+        let hit_extra = win.shape_line_borrowed_with_direction(
+            LineText::Borrowed(extra),
+            px(15.0),
+            &extra_runs,
+            None,
+            BaseDirection::Ltr,
+        );
+        assert_eq!(Arc::as_ptr(&hit_extra.layout), extra_ptr);
+        assert_eq!(
+            platform.layout_calls.load(Ordering::Relaxed),
+            calls_before_verify
+        );
+        assert_eq!(calls_before_verify, calls_after_fill + 1);
+        let _ = (held, small_start);
+    }
 }

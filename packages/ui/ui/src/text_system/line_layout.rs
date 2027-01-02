@@ -3,14 +3,15 @@ use crate::{
     Bounds, Direction, FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size,
     point, px, size,
 };
-use hashbrown::{Equivalent, HashMap};
+use hashbrown::{Equivalent, HashMap, HashTable};
 use itertools::Itertools;
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::{
     cell::RefCell,
-    hash::{Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher},
+    mem,
     ops::Range,
     sync::{
         Arc,
@@ -1596,18 +1597,170 @@ pub(crate) struct WrapScratch {
     break_indices: Vec<usize>,
 }
 
+pub(crate) const LINE_CHUNK_LEN: usize = 256;
+pub(crate) type LineCacheEntry = (LineCacheKey, Arc<LineLayout>);
+type LineChunks = Vec<Vec<LineSlot>>;
+
+#[derive(Default)]
+pub(crate) enum LineSlot {
+    #[default]
+    Empty,
+    Live(LineCacheEntry),
+    Moved(u32),
+}
+
+impl LineSlot {
+    #[inline]
+    pub(crate) fn as_live(&self) -> Option<&LineCacheEntry> {
+        match self {
+            Self::Live(entry) => Some(entry),
+            Self::Empty | Self::Moved(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn take_live(&mut self) -> Option<LineCacheEntry> {
+        if !matches!(self, Self::Live(_)) {
+            return None;
+        }
+        match mem::take(self) {
+            Self::Live(entry) => Some(entry),
+            Self::Empty | Self::Moved(_) => None,
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn hash_line_key<T: AsRef<str>, R: AsRef<[FontRun]>>(
+    key: &CacheKey<T, R, LineKeyOptions>,
+) -> u64 {
+    FxBuildHasher.hash_one(key)
+}
+
+#[inline]
+pub(crate) fn line_slot(chunks: &[Vec<LineSlot>], ix: u32) -> Option<&LineCacheEntry> {
+    let i = ix as usize;
+    chunks.get(i >> 8)?.get(i & 255)?.as_live()
+}
+
+#[inline]
+pub(crate) fn line_slot_mut(chunks: &mut [Vec<LineSlot>], ix: u32) -> Option<&mut LineSlot> {
+    let i = ix as usize;
+    chunks.get_mut(i >> 8)?.get_mut(i & 255)
+}
+
 #[derive(Default)]
 struct LineLayoutCacheState {
     previous_frame: FrameCache,
     current_frame: FrameCache,
+    recent: crate::fast::text::RecentShapes,
+}
+
+impl LineLayoutCacheState {
+    #[inline]
+    fn find_or_promote(
+        &mut self,
+        key: &LineCacheKeyRef<'_>,
+        hash: u64,
+        font_generation: usize,
+        allow_recent: bool,
+        record_used: bool,
+    ) -> Option<(SharedString, Arc<LineLayout>)> {
+        let Self {
+            previous_frame,
+            current_frame,
+            recent,
+        } = self;
+        if let Some(&ix) = current_frame.lines.find(hash, |&ix| {
+            line_slot(&current_frame.line_chunks, ix).is_some_and(|(k, _)| key.equivalent(k))
+        }) && let Some((cached_key, layout)) = line_slot(&current_frame.line_chunks, ix)
+        {
+            return Some((cached_key.text.clone(), layout.clone()));
+        }
+        let mut moved_prev_ix = None;
+        let (cached_key, layout) = if !previous_frame.lines.is_empty()
+            && let Some(prev_ix) = previous_frame
+                .lines
+                .find_entry(hash, |&ix| {
+                    line_slot(&previous_frame.line_chunks, ix)
+                        .is_some_and(|(k, _)| key.equivalent(k))
+                })
+                .ok()
+                .map(|entry| entry.remove().0)
+            && let Some(promoted) = line_slot_mut(&mut previous_frame.line_chunks, prev_ix)
+                .and_then(LineSlot::take_live)
+        {
+            moved_prev_ix = Some(prev_ix);
+            promoted
+        } else if allow_recent
+            && !recent.is_empty()
+            && let Some(promoted) = recent.take(font_generation, hash, key)
+        {
+            promoted
+        } else {
+            return None;
+        };
+        let shared_text = cached_key.text.clone();
+        let ix = current_frame.insert_line(hash, cached_key, layout.clone());
+        if let Some(prev_ix) = moved_prev_ix
+            && let Some(slot) = line_slot_mut(&mut previous_frame.line_chunks, prev_ix)
+        {
+            *slot = LineSlot::Moved(ix);
+        }
+        if record_used {
+            current_frame.used_lines.push(ix);
+        }
+        Some((shared_text, layout))
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct FrameCache {
-    pub(crate) lines: HashMap<Arc<LineCacheKey>, Arc<LineLayout>, FxBuildHasher>,
+    pub(crate) line_chunks: LineChunks,
+    pub(crate) lines: HashTable<u32>,
     pub(crate) wrapped_lines: HashMap<Arc<WrappedCacheKey>, Arc<WrappedLineLayout>, FxBuildHasher>,
-    pub(crate) used_lines: Vec<Arc<LineCacheKey>>,
+    pub(crate) used_lines: Vec<u32>,
     pub(crate) used_wrapped_lines: Vec<Arc<WrappedCacheKey>>,
+}
+
+impl FrameCache {
+    #[inline]
+    pub(crate) fn insert_line(
+        &mut self,
+        hash: u64,
+        key: LineCacheKey,
+        layout: Arc<LineLayout>,
+    ) -> u32 {
+        let chunks = &mut self.line_chunks;
+        match self.lines.entry(
+            hash,
+            |&ix| line_slot(chunks, ix).is_some_and(|(cached, _)| cached == &key),
+            |&ix| line_slot(chunks, ix).map_or(0, |(cached, _)| hash_line_key(cached)),
+        ) {
+            hashbrown::hash_table::Entry::Occupied(occupied) => {
+                let ix = *occupied.get();
+                if let Some(slot) = line_slot_mut(chunks, ix) {
+                    *slot = LineSlot::Live((key, layout));
+                }
+                ix
+            }
+            hashbrown::hash_table::Entry::Vacant(vacant) => {
+                let chunk_ix = match chunks.last() {
+                    Some(chunk) if chunk.len() < LINE_CHUNK_LEN => chunks.len() - 1,
+                    _ => {
+                        let cap = if chunks.is_empty() { 0 } else { LINE_CHUNK_LEN };
+                        chunks.push(Vec::with_capacity(cap));
+                        chunks.len() - 1
+                    }
+                };
+                let chunk = &mut chunks[chunk_ix];
+                let ix = ((chunk_ix << 8) | chunk.len()) as u32;
+                chunk.push(LineSlot::Live((key, layout)));
+                vacant.insert(ix);
+                ix
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -1623,8 +1776,10 @@ impl LineLayoutCache {
         font_generation: Arc<AtomicUsize>,
     ) -> Self {
         let cached_font_generation = font_generation.load(Ordering::Acquire);
+        let mut state = LineLayoutCacheState::default();
+        state.recent.set_generation(cached_font_generation);
         Self {
-            state: RefCell::default(),
+            state: RefCell::new(state),
             wrap_scratch: RefCell::default(),
             platform_text_system,
             font_generation,
@@ -1655,13 +1810,30 @@ impl LineLayoutCache {
         let LineLayoutCacheState {
             previous_frame,
             current_frame,
+            ..
         } = &mut *state;
 
-        for key in &previous_frame.used_lines[range.start.lines_index..range.end.lines_index] {
-            if let Some((key, line)) = previous_frame.lines.remove_entry(key) {
-                current_frame.lines.insert(key, line);
-            }
-            current_frame.used_lines.push(key.clone());
+        for &prev_ix in &previous_frame.used_lines[range.start.lines_index..range.end.lines_index] {
+            let new_ix = match line_slot_mut(&mut previous_frame.line_chunks, prev_ix) {
+                Some(LineSlot::Moved(new_ix)) => *new_ix,
+                Some(slot) => {
+                    if let Some((key, line)) = slot.take_live() {
+                        let hash = hash_line_key(&key);
+                        if let Ok(entry) =
+                            previous_frame.lines.find_entry(hash, |&ix| ix == prev_ix)
+                        {
+                            entry.remove();
+                        }
+                        let new_ix = current_frame.insert_line(hash, key, line);
+                        *slot = LineSlot::Moved(new_ix);
+                        new_ix
+                    } else {
+                        u32::MAX
+                    }
+                }
+                None => u32::MAX,
+            };
+            current_frame.used_lines.push(new_ix);
         }
 
         for key in &previous_frame.used_wrapped_lines
@@ -1696,13 +1868,29 @@ impl LineLayoutCache {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn recent_shapes_counts(&self) -> (usize, usize) {
+        self.state.borrow().recent.counts()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recent_shapes_glyphs(&self) -> usize {
+        self.state.borrow().recent.current_glyphs()
+    }
+
     pub fn finish_frame(&self) {
-        let _font_generation = self.clear_if_font_generation_changed();
+        let font_generation = self.clear_if_font_generation_changed();
         let LineLayoutCacheState {
             previous_frame,
             current_frame,
+            recent,
         } = &mut *self.state.borrow_mut();
-        crate::fast::text::carry_over_line_layouts(previous_frame, current_frame, &self.shaping);
+        crate::fast::text::carry_over_line_layouts(
+            previous_frame,
+            current_frame,
+            recent,
+            font_generation,
+        );
     }
 
     pub fn layout_wrapped_line<Text>(
@@ -1740,7 +1928,7 @@ impl LineLayoutCache {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
-        let _font_generation = self.clear_if_font_generation_changed();
+        let font_generation = self.clear_if_font_generation_changed();
         let options = WrappedKeyOptions {
             line: LineKeyOptions::new(font_size, None, base_direction),
             wrap_width_bits: wrap_width.map(canonical_px_bits),
@@ -1752,70 +1940,76 @@ impl LineLayoutCache {
             options,
         };
 
-        let state = self.state.borrow();
-        if let Some(layout) = state.current_frame.wrapped_lines.get(key) {
-            return layout.clone();
-        }
-        drop(state);
-
-        let mut state = self.state.borrow_mut();
-        let previous_frame_entry = state.previous_frame.wrapped_lines.remove_entry(key);
-        if let Some((key, layout)) = previous_frame_entry {
-            state
-                .current_frame
-                .wrapped_lines
-                .insert(key.clone(), layout.clone());
-            state.current_frame.used_wrapped_lines.push(key);
-            layout
-        } else {
-            drop(state);
-            let text = SharedString::from(text);
-            let unwrapped_layout = self.layout_line_with_direction::<&SharedString>(
-                &text,
-                font_size,
-                runs,
-                None,
-                base_direction,
-            );
-            let has_bidi = unwrapped_layout.base_direction == BaseDirection::Rtl
-                || unwrapped_layout.runs.iter().any(|r| r.is_rtl());
-            let visual_rows = if let Some(wrap_width) = wrap_width
-                && has_bidi
-            {
-                unwrapped_layout.compute_bidi_wrapped_rows(text.as_ref(), wrap_width, max_lines)
-            } else {
-                SmallVec::new()
-            };
-            let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-                unwrapped_layout.compute_wrap_boundaries(
-                    text.as_ref(),
-                    wrap_width,
-                    max_lines,
-                    &mut self.wrap_scratch.borrow_mut(),
-                )
-            } else {
-                SmallVec::new()
-            };
-            let layout = Arc::new(WrappedLineLayout {
-                unwrapped_layout,
-                wrap_boundaries,
-                wrap_width,
-                visual_rows,
-            });
-            let key = Arc::new(WrappedCacheKey {
-                text,
-                runs: SmallVec::from(runs),
-                options,
-            });
+        {
             let mut state = self.state.borrow_mut();
-            state
-                .current_frame
-                .wrapped_lines
-                .insert(key.clone(), layout.clone());
-            state.current_frame.used_wrapped_lines.push(key);
-
-            layout
+            let LineLayoutCacheState {
+                previous_frame,
+                current_frame,
+                ..
+            } = &mut *state;
+            if let Some(layout) = current_frame.wrapped_lines.get(key) {
+                return layout.clone();
+            }
+            if !previous_frame.wrapped_lines.is_empty()
+                && let Some((key, layout)) = previous_frame.wrapped_lines.remove_entry(key)
+            {
+                current_frame
+                    .wrapped_lines
+                    .insert(key.clone(), layout.clone());
+                current_frame.used_wrapped_lines.push(key);
+                return layout;
+            }
         }
+        let text = SharedString::from(text);
+        let unwrapped_layout = self.layout_line_with_direction::<&SharedString>(
+            &text,
+            font_size,
+            runs,
+            None,
+            base_direction,
+        );
+        let has_bidi = unwrapped_layout.base_direction == BaseDirection::Rtl
+            || unwrapped_layout.runs.iter().any(|r| r.is_rtl());
+        let visual_rows = if let Some(wrap_width) = wrap_width
+            && has_bidi
+        {
+            unwrapped_layout.compute_bidi_wrapped_rows(text.as_ref(), wrap_width, max_lines)
+        } else {
+            SmallVec::new()
+        };
+        let wrap_boundaries = if let Some(wrap_width) = wrap_width {
+            unwrapped_layout.compute_wrap_boundaries(
+                text.as_ref(),
+                wrap_width,
+                max_lines,
+                &mut self.wrap_scratch.borrow_mut(),
+            )
+        } else {
+            SmallVec::new()
+        };
+        let layout = Arc::new(WrappedLineLayout {
+            unwrapped_layout,
+            wrap_boundaries,
+            wrap_width,
+            visual_rows,
+        });
+        if self.clear_if_font_generation_changed() == font_generation {
+            let mut state = self.state.borrow_mut();
+            if self.font_generation.load(Ordering::Acquire) == font_generation {
+                let key = Arc::new(WrappedCacheKey {
+                    text,
+                    runs: SmallVec::from(runs),
+                    options,
+                });
+                state
+                    .current_frame
+                    .wrapped_lines
+                    .insert(key.clone(), layout.clone());
+                state.current_frame.used_wrapped_lines.push(key);
+            }
+        }
+
+        layout
     }
 
     pub fn layout_line<Text>(
@@ -1840,37 +2034,23 @@ impl LineLayoutCache {
         runs: &[FontRun],
         force_width: Option<Pixels>,
         base_direction: BaseDirection,
-    ) -> Result<(SharedString, Arc<LineLayout>), usize> {
+    ) -> Result<(SharedString, Arc<LineLayout>), (usize, u64)> {
         let font_generation = self.clear_if_font_generation_changed();
-        let key = &LineCacheKeyRef {
+        let key = LineCacheKeyRef {
             text,
             runs,
             options: LineKeyOptions::new(font_size, force_width, base_direction),
         };
-
-        let state = self.state.borrow();
-        if let Some((cached_key, layout)) = state.current_frame.lines.get_key_value(key) {
-            return Ok((cached_key.text.clone(), layout.clone()));
-        }
-        drop(state);
-
-        let mut state = self.state.borrow_mut();
-        let LineLayoutCacheState {
-            previous_frame,
-            current_frame,
-        } = &mut *state;
-        if let Some((key, layout)) = previous_frame.lines.remove_entry(key) {
-            let shared_text = key.text.clone();
-            current_frame.lines.insert(key.clone(), layout.clone());
-            current_frame.used_lines.push(key);
-            Ok((shared_text, layout))
-        } else {
-            Err(font_generation)
-        }
+        let hash = hash_line_key(&key);
+        self.state
+            .borrow_mut()
+            .find_or_promote(&key, hash, font_generation, force_width.is_none(), true)
+            .ok_or((font_generation, hash))
     }
 
     #[cold]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn insert_line_layout(
         &self,
         text: SharedString,
@@ -1879,28 +2059,73 @@ impl LineLayoutCache {
         force_width: Option<Pixels>,
         base_direction: BaseDirection,
         font_generation: usize,
+        hash: u64,
     ) -> (SharedString, Arc<LineLayout>) {
-        let mut layout =
-            crate::fast::text::shape_line(self, &text, font_size, runs, base_direction);
-        if let Some(force_width) = force_width {
-            apply_force_width_to_layout(Arc::make_mut(&mut layout), force_width);
-        }
+        let unforced_options = LineKeyOptions::new(font_size, None, base_direction);
+        let (unforced_hash, base_hit) = if force_width.is_some() {
+            let unforced_ref = LineCacheKeyRef {
+                text: text.as_ref(),
+                runs,
+                options: unforced_options,
+            };
+            let unforced_hash = hash_line_key(&unforced_ref);
+            let hit = self.state.borrow_mut().find_or_promote(
+                &unforced_ref,
+                unforced_hash,
+                font_generation,
+                true,
+                false,
+            );
+            (unforced_hash, hit)
+        } else {
+            (hash, None)
+        };
+
+        let base_in_current = base_hit.is_some();
+        let (shared_text, base_layout) = base_hit.unwrap_or_else(|| {
+            let layout = Arc::new(self.shaping.shape_line_uncached(
+                &*self.platform_text_system,
+                &self.font_generation,
+                font_generation,
+                text.as_ref(),
+                font_size,
+                runs,
+                base_direction,
+            ));
+            (text, layout)
+        });
+
+        let (layout, base_for_cache) = if let Some(force_width) = force_width {
+            let mut forced = (*base_layout).clone();
+            apply_force_width_to_layout(&mut forced, force_width);
+            (Arc::new(forced), (!base_in_current).then_some(base_layout))
+        } else {
+            (base_layout, None)
+        };
+
         if self.clear_if_font_generation_changed() == font_generation {
             let mut state = self.state.borrow_mut();
             if self.font_generation.load(Ordering::Acquire) == font_generation {
-                let key = Arc::new(LineCacheKey {
-                    text: text.clone(),
+                if let Some(base_layout) = base_for_cache {
+                    let base_key = LineCacheKey {
+                        text: shared_text.clone(),
+                        runs: SmallVec::from(runs),
+                        options: unforced_options,
+                    };
+                    state
+                        .current_frame
+                        .insert_line(unforced_hash, base_key, base_layout);
+                }
+                let key = LineCacheKey {
+                    text: shared_text.clone(),
                     runs: SmallVec::from(runs),
                     options: LineKeyOptions::new(font_size, force_width, base_direction),
-                });
-                state
-                    .current_frame
-                    .lines
-                    .insert(key.clone(), layout.clone());
-                state.current_frame.used_lines.push(key);
+                };
+                let ix = state.current_frame.insert_line(hash, key, layout.clone());
+                state.current_frame.used_lines.push(ix);
             }
         }
-        (text, layout)
+        (shared_text, layout)
     }
 
     pub(crate) fn layout_line_with_generation(
@@ -1912,18 +2137,16 @@ impl LineLayoutCache {
         generation: usize,
     ) -> Option<(SharedString, Arc<LineLayout>)> {
         let result = self.lookup_cached_line(text.as_str(), font_size, runs, None, base_direction);
-        if self.font_generation.load(Ordering::Acquire) != generation {
-            return None;
-        }
         match result {
-            Ok(hit) => Some(hit),
-            Err(current) if current == generation => Some(self.insert_line_layout(
+            Ok(hit) => (self.font_generation.load(Ordering::Acquire) == generation).then_some(hit),
+            Err((current, hash)) if current == generation => Some(self.insert_line_layout(
                 text.into_shared(),
                 font_size,
                 runs,
                 None,
                 base_direction,
                 generation,
+                hash,
             )),
             Err(_) => None,
         }
@@ -1939,13 +2162,14 @@ impl LineLayoutCache {
     ) -> (SharedString, Arc<LineLayout>) {
         match self.lookup_cached_line(text.as_str(), font_size, runs, force_width, base_direction) {
             Ok(hit) => hit,
-            Err(font_generation) => self.insert_line_layout(
+            Err((font_generation, hash)) => self.insert_line_layout(
                 text.into_shared(),
                 font_size,
                 runs,
                 force_width,
                 base_direction,
                 font_generation,
+                hash,
             ),
         }
     }
@@ -1964,7 +2188,7 @@ impl LineLayoutCache {
     {
         match self.lookup_cached_line(text.as_ref(), font_size, runs, force_width, base_direction) {
             Ok((_, layout)) => layout,
-            Err(font_generation) => {
+            Err((font_generation, hash)) => {
                 self.insert_line_layout(
                     SharedString::from(text),
                     font_size,
@@ -1972,6 +2196,7 @@ impl LineLayoutCache {
                     force_width,
                     base_direction,
                     font_generation,
+                    hash,
                 )
                 .1
             }
@@ -1990,6 +2215,7 @@ impl LineLayoutCache {
         }
 
         *state = LineLayoutCacheState::default();
+        state.recent.set_generation(font_generation);
         self.cached_font_generation
             .store(font_generation, Ordering::Release);
         font_generation
@@ -2088,18 +2314,6 @@ impl LineKeyOptions {
         }
     }
 
-    pub(crate) const fn font_size_bits(self) -> u32 {
-        self.packed as u32
-    }
-
-    pub(crate) const fn base_direction(self) -> BaseDirection {
-        match ((self.packed >> 32) & 0xff) as u8 {
-            1 => BaseDirection::Rtl,
-            2 => BaseDirection::AutoFirstStrong,
-            _ => BaseDirection::Ltr,
-        }
-    }
-
     pub(crate) const fn has_force_width(self) -> bool {
         self.packed >> 40 != 0
     }
@@ -2129,13 +2343,21 @@ impl<T: AsRef<str>, R: AsRef<[FontRun]>, O: Hash> Hash for CacheKey<T, R, O> {
     }
 }
 
+impl<O: Eq> Equivalent<CacheKey<SharedString, SmallVec<[FontRun; 1]>, O>>
+    for CacheKey<&str, &[FontRun], O>
+{
+    fn equivalent(&self, key: &CacheKey<SharedString, SmallVec<[FontRun; 1]>, O>) -> bool {
+        self.options == key.options
+            && self.text == key.text.as_str()
+            && self.runs == key.runs.as_slice()
+    }
+}
+
 impl<O: Eq> Equivalent<Arc<CacheKey<SharedString, SmallVec<[FontRun; 1]>, O>>>
     for CacheKey<&str, &[FontRun], O>
 {
     fn equivalent(&self, key: &Arc<CacheKey<SharedString, SmallVec<[FontRun; 1]>, O>>) -> bool {
-        self.options == key.options
-            && self.text == key.text.as_str()
-            && self.runs == key.runs.as_slice()
+        self.equivalent(key.as_ref())
     }
 }
 
@@ -2147,7 +2369,7 @@ pub(crate) struct WrappedKeyOptions {
 }
 
 pub(crate) type LineCacheKey = CacheKey<SharedString, SmallVec<[FontRun; 1]>, LineKeyOptions>;
-type LineCacheKeyRef<'a> = CacheKey<&'a str, &'a [FontRun], LineKeyOptions>;
+pub(crate) type LineCacheKeyRef<'a> = CacheKey<&'a str, &'a [FontRun], LineKeyOptions>;
 pub(crate) type WrappedCacheKey = CacheKey<SharedString, SmallVec<[FontRun; 1]>, WrappedKeyOptions>;
 type WrappedCacheKeyRef<'a> = CacheKey<&'a str, &'a [FontRun], WrappedKeyOptions>;
 
@@ -2294,7 +2516,7 @@ mod tests {
             let order: Vec<_> = current
                 .used_lines
                 .iter()
-                .map(|key| key.text.as_str())
+                .filter_map(|&ix| line_slot(&current.line_chunks, ix).map(|(k, _)| k.text.as_str()))
                 .collect();
             assert_eq!(order, ["one", "two"]);
             assert_eq!(current.used_wrapped_lines.len(), 1);
